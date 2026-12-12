@@ -1,0 +1,308 @@
+import { Info, Play } from 'lucide-react';
+import { EpisodeItem, MediaItem } from '../../utils/libraryEngine';
+import { formatTimecode } from '../../utils/scrollMath';
+import { PosterArt } from './PosterArt';
+
+interface HomeViewProps {
+  catalog: MediaItem[];
+  couchMode: boolean;
+  onPlayMedia: (media: MediaItem, episode?: EpisodeItem) => void;
+  onOpenDetail: (media: MediaItem) => void;
+  onOpenImporter: () => void;
+}
+
+export function HomeView({
+  catalog,
+  couchMode,
+  onPlayMedia,
+  onOpenDetail,
+  onOpenImporter,
+}: HomeViewProps) {
+  const ownedItems = catalog.filter((m) => m.inLibrary);
+
+  // Featured hero item: first in-progress movie, or first owned movie
+  const heroItem =
+    ownedItems.find(
+      (m) =>
+        m.kind === 'movie' &&
+        m.progressSeconds > 0 &&
+        m.progressSeconds < m.durationSeconds * 0.95
+    ) ??
+    ownedItems.find((m) => m.kind === 'movie') ??
+    catalog[0];
+
+  // Continue watching: in-progress movies + in-progress series episodes
+  const continueItems: Array<{
+    key: string;
+    media: MediaItem;
+    episode?: EpisodeItem;
+    title: string;
+    subtitle: string;
+    ratio: number;
+  }> = [];
+
+  for (const item of ownedItems) {
+    if (
+      item.kind === 'movie' &&
+      item.progressSeconds > 0 &&
+      item.progressSeconds < item.durationSeconds * 0.95
+    ) {
+      continueItems.push({
+        key: item.id,
+        media: item,
+        title: item.title,
+        subtitle: `${formatTimecode(item.durationSeconds - item.progressSeconds)} left`,
+        ratio: item.progressSeconds / item.durationSeconds,
+      });
+    }
+    if (item.kind === 'series' && item.episodes) {
+      const ep = item.episodes.find(
+        (e) => e.progressSeconds > 0 && e.progressSeconds < e.durationSeconds * 0.95
+      );
+      if (ep) {
+        continueItems.push({
+          key: ep.id,
+          media: item,
+          episode: ep,
+          title: item.title,
+          subtitle: `S${ep.season} E${ep.episode} · ${formatTimecode(
+            ep.durationSeconds - ep.progressSeconds
+          )} left`,
+          ratio: ep.progressSeconds / ep.durationSeconds,
+        });
+      }
+    }
+  }
+
+  const highlyRated = [...ownedItems]
+    .sort((a, b) => b.rating - a.rating)
+    .slice(0, 6);
+
+  const unwatched = ownedItems
+    .filter((m) => !m.watched && m.progressSeconds === 0)
+    .slice(0, 6);
+
+  const fourKHdr = ownedItems
+    .filter((m) => m.quality.includes('4K') || m.quality.includes('Dolby Vision'))
+    .slice(0, 6);
+
+  const heroPct =
+    heroItem && heroItem.durationSeconds > 0
+      ? Math.round((heroItem.progressSeconds / heroItem.durationSeconds) * 100)
+      : 0;
+
+  return (
+    <div className="space-y-10 pb-12">
+      {/* Featured Hero */}
+      {heroItem && (
+        <section
+          aria-label="Featured film"
+          className={`relative overflow-hidden rounded-2xl border border-white/10 ${heroItem.artClass}`}
+        >
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'radial-gradient(60% 80% at 82% 28%, rgba(255, 154, 92, 0.22), transparent 70%), linear-gradient(90deg, rgba(14,12,22,0.92) 0%, rgba(14,12,22,0.68) 55%, rgba(14,12,22,0.28) 100%)',
+            }}
+          />
+
+          <div className="relative z-10 p-6 sm:p-10 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
+            <div className="max-w-2xl">
+              <p className="text-xs font-medium text-[#FFD592] tabular-nums">
+                {heroItem.year} · {heroItem.quality} · {heroItem.audio} · ★{' '}
+                {heroItem.rating.toFixed(1)}
+              </p>
+              <h1
+                className={`mt-2 font-semibold text-[#F3EFF8] tracking-tight ${
+                  couchMode ? 'text-4xl sm:text-5xl' : 'text-3xl sm:text-4xl'
+                }`}
+              >
+                {heroItem.title}
+              </h1>
+              <p className="mt-3 text-sm sm:text-base text-[#B9B2CE] leading-relaxed">
+                {heroItem.synopsis}
+              </p>
+
+              {heroPct > 0 && heroPct < 98 && (
+                <div className="mt-5 max-w-xs">
+                  <div className="flex justify-between text-xs text-[#B9B2CE] tabular-nums mb-1.5">
+                    <span>{heroPct}% watched</span>
+                    <span>
+                      {formatTimecode(
+                        heroItem.durationSeconds - heroItem.progressSeconds
+                      )}{' '}
+                      remaining
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${heroPct}%`,
+                        background: 'var(--iris)',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => onPlayMedia(heroItem)}
+                  className="px-5 py-2.5 rounded-lg bg-[#F3EFF8] text-[#0E0C16] text-sm font-semibold flex items-center gap-2 hover:bg-white transition-colors whitespace-nowrap"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  {heroItem.progressSeconds > 0 ? 'Resume' : 'Play'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenDetail(heroItem)}
+                  className="px-4 py-2.5 rounded-lg border border-white/15 bg-white/5 text-[#F3EFF8] text-sm font-medium flex items-center gap-2 hover:bg-white/10 transition-colors whitespace-nowrap"
+                >
+                  <Info className="w-4 h-4" />
+                  Details & Torrents
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenImporter}
+                  className="px-4 py-2.5 rounded-lg border border-white/10 text-[#B9B2CE] text-sm font-medium hover:text-[#F3EFF8] transition-colors whitespace-nowrap"
+                >
+                  Add local files
+                </button>
+              </div>
+            </div>
+
+            {heroItem.posterUrl && (
+              <div className="hidden lg:block w-36 shrink-0 rounded-xl overflow-hidden border border-white/15 shadow-2xl">
+                <img
+                  src={heroItem.posterUrl}
+                  alt={`${heroItem.title} poster`}
+                  referrerPolicy="no-referrer"
+                  className="w-full aspect-[2/3] object-cover"
+                />
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Continue Watching */}
+      {continueItems.length > 0 && (
+        <section aria-label="Continue watching">
+          <div className="flex items-baseline justify-between mb-4">
+            <h2 className="text-lg font-semibold text-[#F3EFF8]">
+              Continue watching
+            </h2>
+            <span className="text-xs text-[#B9B2CE] tabular-nums">
+              {continueItems.length} in progress
+            </span>
+          </div>
+          <div
+            className={`grid gap-4 ${
+              couchMode
+                ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+            }`}
+          >
+            {continueItems.map((entry) => (
+              <button
+                key={entry.key}
+                type="button"
+                onClick={() => onPlayMedia(entry.media, entry.episode)}
+                className="group text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD592] transition-transform hover:-translate-y-1"
+              >
+                <PosterArt
+                  title={entry.title}
+                  subtitle={entry.subtitle}
+                  artClass={entry.episode?.artClass ?? entry.media.artClass}
+                  posterUrl={entry.media.posterUrl}
+                  aspect="landscape"
+                  progressRatio={entry.ratio}
+                />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Highly Rated Shelf */}
+      <MediaShelf
+        title="Highly rated"
+        items={highlyRated}
+        couchMode={couchMode}
+        onSelect={onOpenDetail}
+      />
+
+      {/* Unwatched Shelf */}
+      {unwatched.length > 0 && (
+        <MediaShelf
+          title="Not watched yet"
+          items={unwatched}
+          couchMode={couchMode}
+          onSelect={onOpenDetail}
+        />
+      )}
+
+      {/* 4K & Dolby Vision Shelf */}
+      {fourKHdr.length > 0 && (
+        <MediaShelf
+          title="4K and Dolby Vision"
+          items={fourKHdr}
+          couchMode={couchMode}
+          onSelect={onOpenDetail}
+        />
+      )}
+    </div>
+  );
+}
+
+interface MediaShelfProps {
+  title: string;
+  items: MediaItem[];
+  couchMode: boolean;
+  onSelect: (media: MediaItem) => void;
+}
+
+function MediaShelf({ title, items, couchMode, onSelect }: MediaShelfProps) {
+  return (
+    <section aria-label={title}>
+      <div className="flex items-baseline justify-between mb-4">
+        <h2 className="text-lg font-semibold text-[#F3EFF8]">{title}</h2>
+        <span className="text-xs text-[#B9B2CE] tabular-nums">
+          {items.length} titles
+        </span>
+      </div>
+      <div
+        className={`grid gap-4 ${
+          couchMode
+            ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'
+            : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6'
+        }`}
+      >
+        {items.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onSelect(item)}
+            className="group text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD592] transition-transform hover:-translate-y-1"
+          >
+            <PosterArt
+              title={item.title}
+              subtitle={`${item.year} · ★ ${item.rating.toFixed(1)}`}
+              artClass={item.artClass}
+              posterUrl={item.posterUrl}
+              progressRatio={
+                item.durationSeconds > 0
+                  ? item.progressSeconds / item.durationSeconds
+                  : 0
+              }
+              watched={item.watched}
+            />
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}

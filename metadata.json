@@ -1,0 +1,6 @@
+{
+  "name": "Vespera",
+  "description": "Vespera is a video library and player for Windows. It finds your films and shows, dresses them in artwork, plays almost anything and remembers where you stopped.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
