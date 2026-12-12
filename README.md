@@ -1,7 +1,7 @@
 # Vespera
 
 Vespera is a React/Vite video library and player with an Express API for local
-development and Cloudflare Pages Functions for deployment.
+development and a Cloudflare Worker API for deployment.
 
 ## Run locally
 
@@ -10,15 +10,18 @@ npm install
 npm run dev
 ```
 
-## Deploy to Cloudflare Pages
+## Deploy to Cloudflare Workers
 
-Connect this GitHub repository in **Workers & Pages → Create application →
-Pages → Connect to Git**. Use these build settings:
+Authenticate Wrangler with `npx wrangler login`, then build and deploy:
 
-- Build command: `npm run build`
-- Build output directory: `dist`
+```sh
+npm run build
+npx wrangler deploy
+```
 
-The `functions/api/` routes provide the metadata, discovery, torrent, and
-streaming APIs. `wrangler.toml` enables the Node.js compatibility required by
-the torrent generator. To preview locally, run `npm run pages:dev`; to deploy
-from an authenticated Cloudflare CLI, run `npm run deploy`.
+The Worker serves the Vite output from `dist` and forwards `/api/*` requests
+to the handlers in `functions/api/`. Its assets configuration uses
+single-page-application fallback so deep links load `index.html`. The
+`wrangler.toml` enables the Node.js compatibility required by the torrent
+generator. To preview locally, run `npm run worker:dev`; `npm run deploy`
+builds and deploys in one step.

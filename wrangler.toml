@@ -1,4 +1,9 @@
 name = "vespra-movie-player"
 compatibility_date = "2026-12-12"
 compatibility_flags = ["nodejs_compat"]
-pages_build_output_dir = "./dist"
+main = "./functions/worker.ts"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
