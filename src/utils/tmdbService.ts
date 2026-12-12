@@ -193,8 +193,9 @@ export async function resolvePosterViaTmdb(
 function normalizeTmdbListEntry(
   raw: TmdbSearchResult,
   kind: MediaKind,
-  feed: 'trending' | 'now_playing' | 'on_the_air' | 'top_rated',
-  nowIso: string
+  feed: 'trending' | 'now_playing' | 'on_the_air' | 'upcoming' | 'top_rated',
+  nowIso: string,
+  todayStr: string
 ): MediaItem | null {
   const posterUrl = buildTmdbImageUrl(raw.poster_path, 'poster');
   if (!posterUrl) return null;
@@ -211,6 +212,7 @@ function normalizeTmdbListEntry(
   const year = Number(dateStr.slice(0, 4));
   if (year < MIN_MODERN_RELEASE_YEAR) return null;
 
+  const isUpcoming = dateStr >= todayStr;
   const rating = raw.vote_average ? Number(raw.vote_average.toFixed(1)) : 7.5;
 
   return {
@@ -219,6 +221,8 @@ function normalizeTmdbListEntry(
     kind,
     title,
     year,
+    releaseDate: dateStr,
+    isUpcoming,
     genres: mapTmdbGenreIds(raw.genre_ids, kind),
     rating,
     quality: 'HD / 4K',
@@ -270,45 +274,70 @@ async function attachVerifiedTmdbTrailers(
 
 export async function fetchTmdbUpdatesFeed(
   apiKey: string,
-  category: 'all' | 'movie' | 'series' = 'all'
-): Promise<{ items: MediaItem[]; updatedAt: string }> {
-  const nowIso = new Date().toISOString();
-  if (!apiKey) return { items: [], updatedAt: nowIso };
+  category: 'all' | 'movie' | 'series' | 'upcoming' = 'all',
+  page = 1
+): Promise<{ items: MediaItem[]; updatedAt: string; page: number }> {
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const todayStr = nowIso.slice(0, 10);
+  const safePage = Math.max(1, Math.min(20, Math.floor(page) || 1));
+  if (!apiKey) return { items: [], updatedAt: nowIso, page: safePage };
 
   const tasks: Array<
     Promise<{
       kind: MediaKind;
-      feed: 'trending' | 'now_playing' | 'on_the_air' | 'top_rated';
+      feed: 'trending' | 'now_playing' | 'on_the_air' | 'upcoming' | 'top_rated';
       data: { results?: TmdbSearchResult[] } | null;
     }>
   > = [];
 
-  if (category !== 'series') {
+  if (category === 'upcoming') {
     tasks.push(
-      fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/trending/movie/week', apiKey).then(
-        (data) => ({ kind: 'movie', feed: 'trending', data })
-      ),
-      fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/movie/now_playing', apiKey).then(
-        (data) => ({ kind: 'movie', feed: 'now_playing', data })
-      ),
-      fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/movie/popular', apiKey).then(
-        (data) => ({ kind: 'movie', feed: 'top_rated', data })
-      )
+      fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/movie/upcoming', apiKey, {
+        page: safePage,
+      }).then((data) => ({ kind: 'movie', feed: 'upcoming', data })),
+      fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/discover/tv', apiKey, {
+        'first_air_date.gte': todayStr,
+        sort_by: 'popularity.desc',
+        page: safePage,
+      }).then((data) => ({ kind: 'series', feed: 'upcoming', data }))
     );
-  }
+  } else {
+    if (category !== 'series') {
+      tasks.push(
+        fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/trending/movie/week', apiKey, {
+          page: safePage,
+        }).then((data) => ({ kind: 'movie', feed: 'trending', data })),
+        fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/movie/now_playing', apiKey, {
+          page: safePage,
+        }).then((data) => ({ kind: 'movie', feed: 'now_playing', data })),
+        fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/movie/upcoming', apiKey, {
+          page: safePage,
+        }).then((data) => ({ kind: 'movie', feed: 'upcoming', data })),
+        fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/movie/popular', apiKey, {
+          page: safePage,
+        }).then((data) => ({ kind: 'movie', feed: 'top_rated', data }))
+      );
+    }
 
-  if (category !== 'movie') {
-    tasks.push(
-      fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/trending/tv/week', apiKey).then(
-        (data) => ({ kind: 'series', feed: 'trending', data })
-      ),
-      fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/tv/on_the_air', apiKey).then(
-        (data) => ({ kind: 'series', feed: 'on_the_air', data })
-      ),
-      fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/tv/popular', apiKey).then(
-        (data) => ({ kind: 'series', feed: 'top_rated', data })
-      )
-    );
+    if (category !== 'movie') {
+      tasks.push(
+        fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/trending/tv/week', apiKey, {
+          page: safePage,
+        }).then((data) => ({ kind: 'series', feed: 'trending', data })),
+        fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/tv/on_the_air', apiKey, {
+          page: safePage,
+        }).then((data) => ({ kind: 'series', feed: 'on_the_air', data })),
+        fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/tv/popular', apiKey, {
+          page: safePage,
+        }).then((data) => ({ kind: 'series', feed: 'top_rated', data })),
+        fetchTmdbJson<{ results?: TmdbSearchResult[] }>('/discover/tv', apiKey, {
+          'first_air_date.gte': todayStr,
+          sort_by: 'popularity.desc',
+          page: safePage,
+        }).then((data) => ({ kind: 'series', feed: 'upcoming', data }))
+      );
+    }
   }
 
   const responses = await Promise.all(tasks);
@@ -318,11 +347,12 @@ export async function fetchTmdbUpdatesFeed(
 
   for (const res of responses) {
     const list = res.data?.results ?? [];
-    for (const raw of list.slice(0, 12)) {
+    for (const raw of list) {
       const key = `${res.kind}:${raw.id}`;
       if (seen.has(key)) continue;
-      const item = normalizeTmdbListEntry(raw, res.kind, res.feed, nowIso);
+      const item = normalizeTmdbListEntry(raw, res.kind, res.feed, nowIso, todayStr);
       if (item) {
+        if (category === 'upcoming' && !item.isUpcoming) continue;
         seen.add(key);
         if (item.kind === 'movie') movieCandidates.push(item);
         else seriesCandidates.push(item);
@@ -330,32 +360,39 @@ export async function fetchTmdbUpdatesFeed(
     }
   }
 
+  // Keep total Worker subrequests safely under Cloudflare's 50-subrequest limit per invocation
+  const perKindLimit = category === 'movie' || category === 'series' ? 24 : 14;
+
   const [verifiedMovies, verifiedSeries] = await Promise.all([
     category === 'series'
       ? Promise.resolve([])
-      : attachVerifiedTmdbTrailers(movieCandidates, apiKey, 14),
+      : attachVerifiedTmdbTrailers(movieCandidates, apiKey, perKindLimit),
     category === 'movie'
       ? Promise.resolve([])
-      : attachVerifiedTmdbTrailers(seriesCandidates, apiKey, 14),
+      : attachVerifiedTmdbTrailers(seriesCandidates, apiKey, perKindLimit),
   ]);
 
   return {
     items: [...verifiedMovies, ...verifiedSeries],
     updatedAt: nowIso,
+    page: safePage,
   };
 }
 
 export async function searchTmdbCatalog(
   query: string,
   kind: 'all' | 'movie' | 'series',
-  apiKey: string
+  apiKey: string,
+  page = 1
 ): Promise<MediaItem[]> {
   if (!apiKey) return [];
   const nowIso = new Date().toISOString();
+  const todayStr = nowIso.slice(0, 10);
+  const safePage = Math.max(1, Math.min(10, Math.floor(page) || 1));
 
   if (!query.trim()) {
-    const { items } = await fetchTmdbUpdatesFeed(apiKey, kind);
-    return items.slice(0, 16);
+    const { items } = await fetchTmdbUpdatesFeed(apiKey, kind, safePage);
+    return items.slice(0, 20);
   }
 
   const endpoint =
@@ -368,6 +405,7 @@ export async function searchTmdbCatalog(
   const data = await fetchTmdbJson<{ results?: TmdbSearchResult[] }>(endpoint, apiKey, {
     query: query.trim(),
     include_adult: false,
+    page: safePage,
   });
 
   const results = data?.results ?? [];
@@ -381,13 +419,13 @@ export async function searchTmdbCatalog(
           ? 'series'
           : 'movie'
         : kind;
-    const item = normalizeTmdbListEntry(raw, resolvedKind, 'trending', nowIso);
+    const item = normalizeTmdbListEntry(raw, resolvedKind, 'trending', nowIso, todayStr);
     if (item) candidates.push(item);
-    if (candidates.length >= 16) break;
+    if (candidates.length >= 20) break;
   }
 
-  const verified = await attachVerifiedTmdbTrailers(candidates, apiKey, 16);
-  return verified.slice(0, 12);
+  const verified = await attachVerifiedTmdbTrailers(candidates, apiKey, 20);
+  return verified.slice(0, 16);
 }
 
 export async function fetchTmdbFullDetails(

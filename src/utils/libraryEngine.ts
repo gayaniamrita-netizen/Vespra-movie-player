@@ -75,7 +75,9 @@ export interface MediaItem {
   archiveIdentifier?: string;
   tmdbId?: number;
   trailerKey?: string;
-  tmdbFeed?: 'trending' | 'now_playing' | 'on_the_air' | 'top_rated';
+  releaseDate?: string;
+  isUpcoming?: boolean;
+  tmdbFeed?: 'trending' | 'now_playing' | 'on_the_air' | 'upcoming' | 'top_rated';
   updatedAt?: string;
   streamSources?: StreamSource[];
   torrentInfo?: TorrentInfo;
@@ -203,11 +205,20 @@ function cleanTitle(raw: string): string {
     .join(' ');
 }
 
+export function normalizeSearchText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^\w\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export interface LibraryFilters {
   query: string;
   genre: string;
   decade: string;
   onlyOwned: boolean;
+  onlyUpcoming?: boolean;
   sortBy: 'rating' | 'year' | 'title';
 }
 
@@ -216,11 +227,12 @@ export function filterAndSortMedia(
   kind: MediaKind,
   filters: LibraryFilters
 ): MediaItem[] {
-  const q = filters.query.trim().toLowerCase();
+  const q = normalizeSearchText(filters.query);
 
   return items
     .filter((item) => item.kind === kind)
     .filter((item) => (filters.onlyOwned ? item.inLibrary : true))
+    .filter((item) => (filters.onlyUpcoming ? Boolean(item.isUpcoming) : true))
     .filter((item) =>
       filters.genre === 'All' ? true : item.genres.includes(filters.genre)
     )
@@ -229,13 +241,17 @@ export function filterAndSortMedia(
       const decadeStart = Number.parseInt(filters.decade, 10);
       return item.year >= decadeStart && item.year < decadeStart + 10;
     })
-    .filter((item) =>
-      q
-        ? item.title.toLowerCase().includes(q) ||
-          item.genres.some((g) => g.toLowerCase().includes(q)) ||
-          item.directorOrCreator.toLowerCase().includes(q)
-        : true
-    )
+    .filter((item) => {
+      if (!q) return true;
+      const normTitle = normalizeSearchText(item.title);
+      const normCreator = normalizeSearchText(item.directorOrCreator);
+      return (
+        normTitle.includes(q) ||
+        item.title.toLowerCase().includes(filters.query.trim().toLowerCase()) ||
+        item.genres.some((g) => normalizeSearchText(g).includes(q)) ||
+        normCreator.includes(q)
+      );
+    })
     .sort((a, b) => {
       if (filters.sortBy === 'rating') return b.rating - a.rating;
       if (filters.sortBy === 'year') return b.year - a.year;
@@ -341,11 +357,29 @@ export function mergeTmdbUpdatesIntoCatalog(
   existing: MediaItem[],
   incoming: MediaItem[]
 ): MediaItem[] {
-  const byTmdbKey = new Map<string, MediaItem>();
-  const byTitleKindKey = new Map<string, MediaItem>();
-
+  const dedupedIncoming = new Map<string, MediaItem>();
   for (const inc of incoming) {
     if (!isModernTmdbSupportedItem(inc)) continue;
+    const key = inc.tmdbId
+      ? `${inc.kind}:${inc.tmdbId}`
+      : `${inc.kind}:${inc.title.trim().toLowerCase()}`;
+    const prev = dedupedIncoming.get(key);
+    if (!prev) {
+      dedupedIncoming.set(key, inc);
+    } else {
+      dedupedIncoming.set(key, {
+        ...prev,
+        ...inc,
+        isUpcoming: Boolean(prev.isUpcoming || inc.isUpcoming),
+        releaseDate: inc.releaseDate ?? prev.releaseDate,
+        trailerKey: inc.trailerKey ?? prev.trailerKey,
+      });
+    }
+  }
+
+  const byTmdbKey = new Map<string, MediaItem>();
+  const byTitleKindKey = new Map<string, MediaItem>();
+  for (const inc of dedupedIncoming.values()) {
     if (inc.tmdbId) {
       byTmdbKey.set(`${inc.kind}:${inc.tmdbId}`, inc);
     }
@@ -353,47 +387,65 @@ export function mergeTmdbUpdatesIntoCatalog(
   }
 
   const matchedIds = new Set<string>();
-  const updatedExisting = existing
-    .filter((item) => isModernTmdbSupportedItem(item))
-    .map((item) => {
-      const tmdbMatch = item.tmdbId
-        ? byTmdbKey.get(`${item.kind}:${item.tmdbId}`)
-        : undefined;
-      const titleMatch = byTitleKindKey.get(
-        `${item.kind}:${item.title.trim().toLowerCase()}`
-      );
-      const match = tmdbMatch ?? titleMatch;
-      if (!match) return item;
+  const seenExisting = new Set<string>();
+  const updatedExisting: MediaItem[] = [];
 
-      if (match.tmdbId) {
-        matchedIds.add(`${match.kind}:${match.tmdbId}`);
-      }
-      matchedIds.add(`${match.kind}:${match.title.trim().toLowerCase()}`);
+  for (const item of existing) {
+    if (!isModernTmdbSupportedItem(item)) continue;
+    const itemKey = item.tmdbId
+      ? `${item.kind}:${item.tmdbId}`
+      : `${item.kind}:${item.title.trim().toLowerCase()}`;
+    if (seenExisting.has(itemKey)) continue;
+    seenExisting.add(itemKey);
 
-      return {
-        ...item,
-        tmdbId: match.tmdbId ?? item.tmdbId,
-        year: match.year || item.year,
-        posterUrl: match.posterUrl || item.posterUrl,
-        backdropImage: match.backdropImage || item.backdropImage,
-        rating: match.rating > 0 ? match.rating : item.rating,
-        synopsis:
-          item.synopsis.startsWith('Imported locally') || item.tmdbId
-            ? match.synopsis || item.synopsis
-            : item.synopsis,
-        genres: match.genres.length > 0 && item.tmdbId ? match.genres : item.genres,
-        trailerKey: match.trailerKey ?? item.trailerKey,
-        tmdbFeed: match.tmdbFeed ?? item.tmdbFeed,
-        updatedAt: match.updatedAt ?? item.updatedAt,
-      };
+    const tmdbMatch = item.tmdbId
+      ? byTmdbKey.get(`${item.kind}:${item.tmdbId}`)
+      : undefined;
+    const titleMatch = byTitleKindKey.get(
+      `${item.kind}:${item.title.trim().toLowerCase()}`
+    );
+    const match = tmdbMatch ?? titleMatch;
+    if (!match) {
+      updatedExisting.push(item);
+      continue;
+    }
+
+    if (match.tmdbId) {
+      matchedIds.add(`${match.kind}:${match.tmdbId}`);
+    }
+    matchedIds.add(`${match.kind}:${match.title.trim().toLowerCase()}`);
+
+    updatedExisting.push({
+      ...item,
+      tmdbId: match.tmdbId ?? item.tmdbId,
+      year: match.year || item.year,
+      posterUrl: match.posterUrl || item.posterUrl,
+      backdropImage: match.backdropImage || item.backdropImage,
+      rating: match.rating > 0 ? match.rating : item.rating,
+      synopsis:
+        item.synopsis.startsWith('Imported locally') || item.tmdbId
+          ? match.synopsis || item.synopsis
+          : item.synopsis,
+      genres: match.genres.length > 0 && item.tmdbId ? match.genres : item.genres,
+      trailerKey: match.trailerKey ?? item.trailerKey,
+      releaseDate: match.releaseDate ?? item.releaseDate,
+      isUpcoming: match.isUpcoming ?? item.isUpcoming,
+      tmdbFeed: match.tmdbFeed ?? item.tmdbFeed,
+      updatedAt: match.updatedAt ?? item.updatedAt,
     });
+  }
 
-  const additions = incoming.filter((inc) => {
-    if (!isModernTmdbSupportedItem(inc)) return false;
+  const additions: MediaItem[] = [];
+  for (const inc of dedupedIncoming.values()) {
     const tKey = inc.tmdbId ? `${inc.kind}:${inc.tmdbId}` : '';
     const nKey = `${inc.kind}:${inc.title.trim().toLowerCase()}`;
-    return (!tKey || !matchedIds.has(tKey)) && !matchedIds.has(nKey);
-  });
+    if ((tKey && matchedIds.has(tKey)) || matchedIds.has(nKey)) {
+      continue;
+    }
+    if (tKey) matchedIds.add(tKey);
+    matchedIds.add(nKey);
+    additions.push(inc);
+  }
 
   return [...updatedExisting, ...additions];
 }

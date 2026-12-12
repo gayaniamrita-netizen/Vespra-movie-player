@@ -9,6 +9,7 @@ interface PosterArtProps {
   progressRatio?: number;
   inLibrary?: boolean;
   watched?: boolean;
+  isUpcoming?: boolean;
 }
 
 export function PosterArt({
@@ -20,6 +21,7 @@ export function PosterArt({
   progressRatio = 0,
   inLibrary = false,
   watched = false,
+  isUpcoming = false,
 }: PosterArtProps) {
   const pct = Math.min(100, Math.max(0, Math.round(progressRatio * 100)));
   const [imgFailed, setImgFailed] = useState(false);
@@ -57,7 +59,13 @@ export function PosterArt({
         }}
       />
 
-      {/* Top corner state text (unboxed clean typography, no candy pills) */}
+      {isUpcoming && (
+        <div className="absolute top-2.5 left-2.5 z-10 rounded-md bg-[#FF9A5C] px-2 py-0.5 text-[11px] font-semibold text-[#0E0C16] shadow">
+          Upcoming
+        </div>
+      )}
+
+      {/* Top corner state text */}
       {(inLibrary || watched) && (
         <div className="absolute top-2.5 right-2.5 z-10 rounded-md bg-[#0E0C16]/85 px-2 py-0.5 text-[11px] font-medium text-[#FFD592] border border-white/10">
           {watched ? 'Watched' : 'In library'}

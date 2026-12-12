@@ -144,8 +144,12 @@ export function ShowDetailView({
         <div className="relative z-10 p-6 sm:p-10 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
           <div className="max-w-2xl">
             <p className="text-xs font-medium text-[#FFD592] tabular-nums">
-              {show.year} · {seasons.length} Season{seasons.length === 1 ? '' : 's'} ·{' '}
-              {show.quality} · ★ {show.rating.toFixed(1)}
+              {show.isUpcoming
+                ? `Upcoming · Premiere ${show.releaseDate ?? show.year}`
+                : show.year}{' '}
+              · {seasons.length} Season{seasons.length === 1 ? '' : 's'} ·{' '}
+              {show.quality}
+              {show.rating > 0 ? ` · ★ ${show.rating.toFixed(1)}` : ''}
             </p>
             <h1 className="mt-2 text-3xl sm:text-4xl font-semibold text-[#F3EFF8]">
               {show.title}

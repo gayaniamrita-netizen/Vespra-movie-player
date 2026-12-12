@@ -29,10 +29,10 @@ import {
 import { computeDawnProgress } from './utils/scrollMath';
 
 const STORAGE_KEYS = {
-  catalog: 'vespera_catalog_v5',
+  catalog: 'vespera_catalog_v6',
   history: 'vespera_history_v2',
   prefs: 'vespera_prefs_v1',
-  tmdbSyncAt: 'vespera_tmdb_sync_at_v2',
+  tmdbSyncAt: 'vespera_tmdb_sync_at_v3',
 };
 
 const ART_PALETTES = [
@@ -252,20 +252,37 @@ export default function App() {
     []
   );
 
-  const syncTmdbCatalog = useCallback(async (force = false) => {
+  const syncTmdbCatalog = useCallback(async (force = false, page = 1) => {
     setSyncingTmdb(true);
     try {
-      const res = await fetch(
-        `/api/tmdb/updates?category=all${force ? '&force=1' : ''}`
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        items?: MediaItem[];
-        updatedAt?: string;
-      };
-      if (data.items && data.items.length > 0) {
-        setCatalog((prev) => mergeTmdbUpdatesIntoCatalog(prev, data.items!));
-        const stamp = data.updatedAt || new Date().toISOString();
+      const qs = (cat: string) =>
+        `/api/tmdb/updates?category=${cat}&page=${page}${force ? '&force=1' : ''}`;
+      const responses = await Promise.all([
+        fetch(qs('movie')),
+        fetch(qs('series')),
+        fetch(qs('upcoming')),
+      ]);
+
+      const collected: MediaItem[] = [];
+      let latestUpdatedAt: string | undefined;
+
+      for (const res of responses) {
+        if (!res.ok) continue;
+        const data = (await res.json()) as {
+          items?: MediaItem[];
+          updatedAt?: string;
+        };
+        if (data.items && data.items.length > 0) {
+          collected.push(...data.items);
+        }
+        if (data.updatedAt) {
+          latestUpdatedAt = data.updatedAt;
+        }
+      }
+
+      if (collected.length > 0) {
+        setCatalog((prev) => mergeTmdbUpdatesIntoCatalog(prev, collected));
+        const stamp = latestUpdatedAt || new Date().toISOString();
         setLastTmdbSyncAt(stamp);
         try {
           localStorage.setItem(STORAGE_KEYS.tmdbSyncAt, stamp);
@@ -278,6 +295,34 @@ export default function App() {
     } finally {
       setSyncingTmdb(false);
     }
+  }, []);
+
+  const handleLoadMoreTmdb = useCallback(
+    async (
+      category: 'movie' | 'series' | 'upcoming',
+      page: number
+    ): Promise<number> => {
+      try {
+        const res = await fetch(
+          `/api/tmdb/updates?category=${category}&page=${page}`
+        );
+        if (!res.ok) return 0;
+        const data = (await res.json()) as { items?: MediaItem[] };
+        const items = data.items ?? [];
+        if (items.length > 0) {
+          setCatalog((prev) => mergeTmdbUpdatesIntoCatalog(prev, items));
+        }
+        return items.length;
+      } catch {
+        return 0;
+      }
+    },
+    []
+  );
+
+  const handleMergeCatalogItems = useCallback((items: MediaItem[]) => {
+    if (!items.length) return;
+    setCatalog((prev) => mergeTmdbUpdatesIntoCatalog(prev, items));
   }, []);
 
   // Auto-fetch missing/TMDB posters and automatically sync latest TMDB movies & TV series
@@ -581,6 +626,8 @@ export default function App() {
           onAttachMetadata={handleAttachMetadata}
           onRefreshPosters={() => fetchMissingPosters(catalog, true)}
           onSyncTmdbUpdates={() => syncTmdbCatalog(true)}
+          onLoadMoreTmdb={handleLoadMoreTmdb}
+          onMergeCatalogItems={handleMergeCatalogItems}
           onSaveProgress={handleSaveProgress}
           onToggleWatched={handleToggleWatched}
           onClearHistory={() => setWatchHistory([])}

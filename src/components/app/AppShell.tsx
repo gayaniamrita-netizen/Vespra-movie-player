@@ -72,6 +72,11 @@ interface AppShellProps {
   ) => void;
   onRefreshPosters: () => void;
   onSyncTmdbUpdates?: () => void;
+  onLoadMoreTmdb?: (
+    category: 'movie' | 'series' | 'upcoming',
+    page: number
+  ) => Promise<number>;
+  onMergeCatalogItems?: (items: MediaItem[]) => void;
   onSaveProgress: (
     mediaId: string,
     episodeId: string | undefined,
@@ -101,6 +106,8 @@ export function AppShell({
   onAttachMetadata,
   onRefreshPosters,
   onSyncTmdbUpdates,
+  onLoadMoreTmdb,
+  onMergeCatalogItems,
   onSaveProgress,
   onToggleWatched,
   onClearHistory,
@@ -342,6 +349,7 @@ export function AppShell({
 
           {section === 'movies' && (
             <CatalogGridView
+              key="movies"
               kind="movie"
               catalog={catalog}
               couchMode={couchMode}
@@ -350,6 +358,8 @@ export function AppShell({
               lastTmdbSyncAt={lastTmdbSyncAt}
               onRefreshPosters={onRefreshPosters}
               onSyncTmdbUpdates={onSyncTmdbUpdates}
+              onLoadMoreTmdb={onLoadMoreTmdb}
+              onMergeCatalogItems={onMergeCatalogItems}
               onSelectItem={handleSelectItem}
             />
           )}
@@ -366,6 +376,7 @@ export function AppShell({
               />
             ) : (
               <CatalogGridView
+                key="shows"
                 kind="series"
                 catalog={catalog}
                 couchMode={couchMode}
@@ -374,6 +385,8 @@ export function AppShell({
                 lastTmdbSyncAt={lastTmdbSyncAt}
                 onRefreshPosters={onRefreshPosters}
                 onSyncTmdbUpdates={onSyncTmdbUpdates}
+                onLoadMoreTmdb={onLoadMoreTmdb}
+                onMergeCatalogItems={onMergeCatalogItems}
                 onSelectItem={handleSelectItem}
               />
             ))}

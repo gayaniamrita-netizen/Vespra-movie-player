@@ -137,8 +137,11 @@ export function MediaDetailModal({
 
           <div className="relative z-10 min-w-0">
             <p className="text-xs font-medium text-[#FFD592] tabular-nums">
-              {media.year} · {Math.round(media.durationSeconds / 60)} min ·{' '}
-              {media.quality} · ★ {media.rating.toFixed(1)}
+              {media.isUpcoming
+                ? `Upcoming · Release ${media.releaseDate ?? media.year}`
+                : media.year}{' '}
+              · {Math.round(media.durationSeconds / 60)} min · {media.quality}
+              {media.rating > 0 ? ` · ★ ${media.rating.toFixed(1)}` : ''}
             </p>
             <h2 className="mt-1 text-2xl sm:text-3xl font-semibold text-[#F3EFF8]">
               {media.title}

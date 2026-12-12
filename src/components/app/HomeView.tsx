@@ -25,8 +25,19 @@ export function HomeView({
   onOpenImporter,
 }: HomeViewProps) {
   const ownedItems = catalog.filter((m) => m.inLibrary);
-  const moviesShelf = catalog.filter((m) => m.kind === 'movie').slice(0, 12);
-  const seriesShelf = catalog.filter((m) => m.kind === 'series').slice(0, 12);
+  const upcomingShelf = catalog.filter((m) => m.isUpcoming).slice(0, 12);
+  const nonUpcomingMovies = catalog.filter((m) => m.kind === 'movie' && !m.isUpcoming);
+  const moviesShelf = (
+    nonUpcomingMovies.length >= 4
+      ? nonUpcomingMovies
+      : catalog.filter((m) => m.kind === 'movie')
+  ).slice(0, 12);
+  const nonUpcomingSeries = catalog.filter((m) => m.kind === 'series' && !m.isUpcoming);
+  const seriesShelf = (
+    nonUpcomingSeries.length >= 4
+      ? nonUpcomingSeries
+      : catalog.filter((m) => m.kind === 'series')
+  ).slice(0, 12);
   const topRated = [...catalog].sort((a, b) => b.rating - a.rating).slice(0, 6);
 
   // Featured hero item: prefer in-progress movie, otherwise top TMDB movie with backdrop & trailer
@@ -128,8 +139,11 @@ export function HomeView({
           <div className="relative z-10 p-6 sm:p-10 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
             <div className="max-w-2xl">
               <p className="text-xs font-medium text-[#FFD592] tabular-nums">
-                {heroItem.year} · {heroItem.quality} · {heroItem.audio} · ★{' '}
-                {heroItem.rating.toFixed(1)}
+                {heroItem.isUpcoming
+                  ? `Upcoming · ${heroItem.releaseDate ?? heroItem.year}`
+                  : heroItem.year}{' '}
+                · {heroItem.quality} · {heroItem.audio}
+                {heroItem.rating > 0 ? ` · ★ ${heroItem.rating.toFixed(1)}` : ''}
               </p>
               <h1
                 className={`mt-2 font-semibold text-[#F3EFF8] tracking-tight ${
@@ -297,10 +311,52 @@ export function HomeView({
               >
                 <PosterArt
                   title={item.title}
-                  subtitle={`${item.year} · Film · ★ ${item.rating.toFixed(1)}`}
+                  subtitle={`${item.year} · Film${item.rating > 0 ? ` · ★ ${item.rating.toFixed(1)}` : ''}`}
                   artClass={item.artClass}
                   posterUrl={item.posterUrl}
                   inLibrary={item.inLibrary}
+                  isUpcoming={item.isUpcoming}
+                />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Upcoming Movies & TV Series (TMDB) */}
+      {upcomingShelf.length > 0 && (
+        <section aria-label="Upcoming movies and TV series">
+          <div className="flex items-baseline justify-between mb-4">
+            <h2 className="text-lg font-semibold text-[#F3EFF8]">
+              Upcoming movies &amp; TV series
+            </h2>
+            <span className="text-xs text-[#FFD592] tabular-nums">
+              {upcomingShelf.length} coming soon · Trailers ready
+            </span>
+          </div>
+          <div
+            className={`grid gap-4 ${
+              couchMode
+                ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'
+                : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6'
+            }`}
+          >
+            {upcomingShelf.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onOpenDetail(item)}
+                className="group text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD592] transition-transform hover:-translate-y-1"
+              >
+                <PosterArt
+                  title={item.title}
+                  subtitle={`${item.releaseDate ?? item.year} · ${
+                    item.kind === 'series' ? 'TV Series' : 'Film'
+                  }`}
+                  artClass={item.artClass}
+                  posterUrl={item.posterUrl}
+                  inLibrary={item.inLibrary}
+                  isUpcoming
                 />
               </button>
             ))}
@@ -363,7 +419,9 @@ function MediaShelf({ title, items, couchMode, onSelect }: MediaShelfProps) {
           >
             <PosterArt
               title={item.title}
-              subtitle={`${item.year} · ★ ${item.rating.toFixed(1)}`}
+              subtitle={`${item.isUpcoming ? item.releaseDate ?? item.year : item.year}${
+                item.rating > 0 ? ` · ★ ${item.rating.toFixed(1)}` : ' · Upcoming'
+              }`}
               artClass={item.artClass}
               posterUrl={item.posterUrl}
               progressRatio={
@@ -372,6 +430,7 @@ function MediaShelf({ title, items, couchMode, onSelect }: MediaShelfProps) {
                   : 0
               }
               watched={item.watched}
+              isUpcoming={item.isUpcoming}
             />
           </button>
         ))}

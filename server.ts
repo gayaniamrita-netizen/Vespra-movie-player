@@ -195,35 +195,57 @@ async function startServer() {
     res.json(meta);
   });
 
-  // 1b. Fetch up-to-date TMDB trending, now playing, on the air & top rated movies and TV series
+  // 1b. Fetch up-to-date TMDB trending, now playing, on the air, upcoming & popular movies and TV series
   app.get('/api/tmdb/updates', async (req, res) => {
     if (!TMDB_API_KEY) {
       res.status(503).json({ error: 'TMDB API key not configured', items: [] });
       return;
     }
+    const rawCat = String(req.query.category ?? 'all');
     const category =
-      req.query.category === 'movie'
+      rawCat === 'movie'
         ? 'movie'
-        : req.query.category === 'series'
+        : rawCat === 'series'
         ? 'series'
+        : rawCat === 'upcoming'
+        ? 'upcoming'
         : 'all';
+    const pageRaw = Number(req.query.page);
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.min(20, Math.floor(pageRaw)) : 1;
     const force = req.query.force === '1';
 
-    const cached = tmdbUpdatesCache.get(category);
+    const cacheKey = `${category}:${page}`;
+    const cached = tmdbUpdatesCache.get(cacheKey);
     if (!force && cached && cached.expiresAt > Date.now()) {
       res.json(cached.payload);
       return;
     }
 
-    const payload = await fetchTmdbUpdatesFeed(TMDB_API_KEY, category);
-    tmdbUpdatesCache.set(category, {
+    const payload = await fetchTmdbUpdatesFeed(TMDB_API_KEY, category, page);
+    tmdbUpdatesCache.set(cacheKey, {
       expiresAt: Date.now() + 10 * 60 * 1000,
       payload,
     });
     res.json(payload);
   });
 
-  // 1c. Fetch full TMDB movie or TV series details (credits, trailer, seasons & episodes)
+  // 1c. Live TMDB search across all movies & TV series
+  app.get('/api/tmdb/search', async (req, res) => {
+    if (!TMDB_API_KEY) {
+      res.status(503).json({ error: 'TMDB API key not configured', results: [] });
+      return;
+    }
+    const q = String(req.query.q ?? '').trim();
+    const rawKind = String(req.query.kind ?? 'all');
+    const kind =
+      rawKind === 'movie' ? 'movie' : rawKind === 'series' ? 'series' : 'all';
+    const pageRaw = Number(req.query.page);
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.min(10, Math.floor(pageRaw)) : 1;
+    const results = await searchTmdbCatalog(q, kind, TMDB_API_KEY, page);
+    res.json({ results, page });
+  });
+
+  // 1d. Fetch full TMDB movie or TV series details (credits, trailer, seasons & episodes)
   app.get('/api/tmdb/details', async (req, res) => {
     if (!TMDB_API_KEY) {
       res.status(503).json({ error: 'TMDB API key not configured' });
@@ -361,6 +383,8 @@ async function startServer() {
         title: t.title,
         kind: t.kind,
         year: t.year,
+        releaseDate: t.releaseDate,
+        isUpcoming: t.isUpcoming,
         rating: t.rating,
         genres: t.genres,
         synopsis: t.synopsis,

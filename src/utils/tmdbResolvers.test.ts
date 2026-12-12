@@ -8,9 +8,11 @@ import {
   pickBestTmdbTrailerKey,
 } from './metadataResolvers.ts';
 import {
+  filterAndSortMedia,
   isModernTmdbSupportedItem,
   MediaItem,
   mergeTmdbUpdatesIntoCatalog,
+  normalizeSearchText,
 } from './libraryEngine.ts';
 
 test('buildTmdbImageUrl constructs w500 poster and w1280 backdrop URLs cleanly', () => {
@@ -138,6 +140,8 @@ test('mergeTmdbUpdatesIntoCatalog updates existing matches and appends new trend
       synopsis: 'Updated TMDB synopsis',
       inLibrary: false,
       progressSeconds: 0,
+      isUpcoming: true,
+      releaseDate: '2026-12-15',
     },
     {
       id: 'tmdb-series-100',
@@ -163,11 +167,92 @@ test('mergeTmdbUpdatesIntoCatalog updates existing matches and appends new trend
     },
   ];
 
-  const merged = mergeTmdbUpdatesIntoCatalog([base], incoming);
+  const merged = mergeTmdbUpdatesIntoCatalog([base], [
+    ...incoming,
+    { ...incoming[1], title: 'Severance' },
+  ]);
   assert.equal(merged.length, 2);
   assert.equal(merged[0].rating, 8.1);
+  assert.equal(merged[0].isUpcoming, true);
+  assert.equal(merged[0].releaseDate, '2026-12-15');
   assert.equal(merged[0].progressSeconds, 1200);
   assert.equal(merged[0].inLibrary, true);
   assert.equal(merged[0].posterUrl, 'https://image.tmdb.org/t/p/w500/dune.jpg');
   assert.equal(merged[1].title, 'Severance');
+});
+
+test('filterAndSortMedia matches titles regardless of colons/hyphens and supports onlyUpcoming', () => {
+  assert.equal(normalizeSearchText('Spider-Man: Brand New Day'), 'spider man brand new day');
+  const items: MediaItem[] = [
+    {
+      id: 'tmdb-movie-1',
+      tmdbId: 1,
+      kind: 'movie',
+      title: 'Avengers: Doomsday',
+      year: 2026,
+      releaseDate: '2026-12-15',
+      isUpcoming: true,
+      genres: ['Action'],
+      rating: 7.4,
+      quality: 'HD / 4K',
+      codec: 'TMDB Catalog',
+      audio: 'Dolby Atmos',
+      durationSeconds: 9000,
+      progressSeconds: 0,
+      inLibrary: true,
+      watched: false,
+      synopsis: 'Upcoming.',
+      directorOrCreator: 'Russo Brothers',
+      artClass: 'art-tide',
+      posterUrl: 'https://image.tmdb.org/t/p/w500/a.jpg',
+      trailerKey: 'Wb8Tq_HD4E8',
+      chapters: [],
+    },
+    {
+      id: 'tmdb-movie-2',
+      tmdbId: 2,
+      kind: 'movie',
+      title: 'Spider-Man: Brand New Day',
+      year: 2026,
+      releaseDate: '2026-07-29',
+      isUpcoming: false,
+      genres: ['Action'],
+      rating: 8.4,
+      quality: 'HD / 4K',
+      codec: 'TMDB Catalog',
+      audio: 'Dolby Atmos',
+      durationSeconds: 8400,
+      progressSeconds: 0,
+      inLibrary: false,
+      watched: false,
+      synopsis: 'Released.',
+      directorOrCreator: 'Destin Daniel Cretton',
+      artClass: 'art-harbour',
+      posterUrl: 'https://image.tmdb.org/t/p/w500/b.jpg',
+      trailerKey: 'P3uI5sLosKU',
+      chapters: [],
+    },
+  ];
+
+  const byPunctuationFreeQuery = filterAndSortMedia(items, 'movie', {
+    query: 'Avengers Doomsday',
+    genre: 'All',
+    decade: 'All',
+    onlyOwned: false,
+    onlyUpcoming: false,
+    sortBy: 'rating',
+  });
+  assert.equal(byPunctuationFreeQuery.length, 1);
+  assert.equal(byPunctuationFreeQuery[0].title, 'Avengers: Doomsday');
+
+  const upcomingOnly = filterAndSortMedia(items, 'movie', {
+    query: '',
+    genre: 'All',
+    decade: 'All',
+    onlyOwned: false,
+    onlyUpcoming: true,
+    sortBy: 'rating',
+  });
+  assert.equal(upcomingOnly.length, 1);
+  assert.equal(upcomingOnly[0].id, 'tmdb-movie-1');
 });

@@ -15,6 +15,7 @@ import {
   formatBytesHuman,
   MediaItem,
   MediaKind,
+  normalizeSearchText,
   StreamSource,
   TorrentInfo,
 } from '../../utils/libraryEngine';
@@ -26,6 +27,8 @@ interface DiscoveredResult {
   title: string;
   kind: MediaKind;
   year: number;
+  releaseDate?: string;
+  isUpcoming?: boolean;
   rating?: number;
   genres?: string[];
   synopsis: string;
@@ -60,22 +63,79 @@ export function DiscoverTorrentsView({
     progress: FastDownloadProgress;
   } | null>(null);
 
-  const runSearch = useCallback(async (q: string, kind: 'all' | 'movie' | 'series') => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const res = await fetch(
-        `/api/discover/search?q=${encodeURIComponent(q)}&kind=${kind}`
-      );
-      if (!res.ok) throw new Error('Search request failed');
-      const data = (await res.json()) as { results?: DiscoveredResult[] };
-      setResults(data.results ?? []);
-    } catch {
-      setErrorMsg('Unable to search online archives right now. Check connection and retry.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const runSearch = useCallback(
+    async (q: string, kind: 'all' | 'movie' | 'series') => {
+      setLoading(true);
+      setErrorMsg(null);
+      const normQ = normalizeSearchText(q);
+      const localMatches: DiscoveredResult[] = catalog
+        .filter((item) => (kind === 'all' ? true : item.kind === kind))
+        .filter((item) => {
+          if (!normQ) return true;
+          return (
+            normalizeSearchText(item.title).includes(normQ) ||
+            normalizeSearchText(item.directorOrCreator).includes(normQ) ||
+            item.genres.some((g) => normalizeSearchText(g).includes(normQ))
+          );
+        })
+        .map((item) => ({
+          identifier: item.archiveIdentifier || item.id,
+          tmdbId: item.tmdbId,
+          title: item.title,
+          kind: item.kind,
+          year: item.year,
+          releaseDate: item.releaseDate,
+          isUpcoming: item.isUpcoming,
+          rating: item.rating,
+          genres: item.genres,
+          synopsis: item.synopsis,
+          directorOrCreator: item.directorOrCreator,
+          posterUrl: item.posterUrl,
+          backdropImage: item.backdropImage,
+          trailerKey: item.trailerKey,
+          downloads: 0,
+          streamSources: item.streamSources ?? [],
+          torrentInfo: item.torrentInfo,
+        }));
+
+      try {
+        const res = await fetch(
+          `/api/discover/search?q=${encodeURIComponent(q)}&kind=${kind}`
+        );
+        if (!res.ok) throw new Error('Search request failed');
+        const data = (await res.json()) as { results?: DiscoveredResult[] };
+        const remote = data.results ?? [];
+        const seen = new Set(
+          remote.map((r) =>
+            r.tmdbId
+              ? `${r.kind}:${r.tmdbId}`
+              : `${r.kind}:${normalizeSearchText(r.title)}`
+          )
+        );
+        const merged = [
+          ...remote,
+          ...localMatches.filter((m) => {
+            const k = m.tmdbId
+              ? `${m.kind}:${m.tmdbId}`
+              : `${m.kind}:${normalizeSearchText(m.title)}`;
+            return !seen.has(k);
+          }),
+        ];
+        setResults(merged);
+      } catch {
+        if (localMatches.length > 0) {
+          setResults(localMatches);
+        } else {
+          setErrorMsg(
+            'Unable to search online archives right now. Check connection and retry.'
+          );
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [catalog]
+  );
 
   useEffect(() => {
     runSearch('', 'all');
@@ -91,6 +151,8 @@ export function DiscoverTorrentsView({
       kind: entry.kind,
       title: entry.title,
       year: entry.year,
+      releaseDate: entry.releaseDate,
+      isUpcoming: entry.isUpcoming,
       genres: entry.genres?.length
         ? entry.genres
         : [entry.kind === 'series' ? 'Mystery' : 'Drama'],
@@ -322,18 +384,25 @@ export function DiscoverTorrentsView({
                 <div className="w-32 shrink-0 mx-auto sm:mx-0">
                   <PosterArt
                     title={entry.title}
-                    subtitle={String(entry.year)}
+                    subtitle={String(entry.isUpcoming ? entry.releaseDate ?? entry.year : entry.year)}
                     artClass="art-harbour"
                     posterUrl={entry.posterUrl}
                     inLibrary={alreadyInLib}
+                    isUpcoming={entry.isUpcoming}
                   />
                 </div>
 
                 <div className="flex-1 min-w-0 flex flex-col justify-between gap-3">
                   <div>
                     <p className="text-xs font-medium text-[#FFD592] tabular-nums">
-                      {entry.year} · {entry.kind === 'series' ? 'TV Series' : 'Film'}
-                      {entry.rating ? ` · ★ ${entry.rating.toFixed(1)}` : ''} ·{' '}
+                      {entry.isUpcoming
+                        ? `Upcoming · ${entry.releaseDate ?? entry.year}`
+                        : entry.year}{' '}
+                      · {entry.kind === 'series' ? 'TV Series' : 'Film'}
+                      {entry.rating && entry.rating > 0
+                        ? ` · ★ ${entry.rating.toFixed(1)}`
+                        : ''}{' '}
+                      ·{' '}
                       {entry.streamSources.length > 0
                         ? `${entry.streamSources.length} resolution${
                             entry.streamSources.length === 1 ? '' : 's'
