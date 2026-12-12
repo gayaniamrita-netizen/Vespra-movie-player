@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Play } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowLeft, CheckCircle2, Film, Play } from 'lucide-react';
 import {
   EpisodeItem,
   MediaItem,
@@ -22,9 +22,18 @@ interface ShowDetailViewProps {
     mediaId: string,
     patch: {
       posterUrl?: string;
+      backdropImage?: string;
       streamSources?: StreamSource[];
       torrentInfo?: TorrentInfo;
       archiveIdentifier?: string;
+      tmdbId?: number;
+      trailerKey?: string;
+      directorOrCreator?: string;
+      durationSeconds?: number;
+      episodes?: EpisodeItem[];
+      genres?: string[];
+      rating?: number;
+      synopsis?: string;
     }
   ) => void;
 }
@@ -35,6 +44,51 @@ export function ShowDetailView({
   onPlayEpisode,
   onAttachMetadata,
 }: ShowDetailViewProps) {
+  const [loadingEpisodes, setLoadingEpisodes] = useState(false);
+  const [showTrailer, setShowTrailer] = useState(false);
+
+  useEffect(() => {
+    setShowTrailer(false);
+  }, [show.id]);
+
+  useEffect(() => {
+    if (
+      !show.tmdbId ||
+      !onAttachMetadata ||
+      (show.episodes && show.episodes.length > 0 && show.trailerKey)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingEpisodes(true);
+    fetch(`/api/tmdb/details?id=${show.tmdbId}&kind=series`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || cancelled) return;
+        onAttachMetadata(show.id, {
+          posterUrl: data.posterUrl,
+          backdropImage: data.backdropImage,
+          trailerKey: data.trailerKey,
+          directorOrCreator: data.directorOrCreator,
+          durationSeconds: data.durationSeconds,
+          genres: data.genres,
+          rating: data.rating,
+          synopsis: data.synopsis,
+          episodes:
+            !show.episodes || show.episodes.length === 0
+              ? data.episodes
+              : undefined,
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingEpisodes(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onAttachMetadata, show.episodes, show.id, show.tmdbId, show.trailerKey]);
+
   const episodes = show.episodes ?? [];
   const seasons = useMemo(
     () => Array.from(new Set(episodes.map((e) => e.season))).sort((a, b) => a - b),
@@ -42,6 +96,12 @@ export function ShowDetailView({
   );
 
   const [selectedSeason, setSelectedSeason] = useState<number>(seasons[0] ?? 1);
+
+  useEffect(() => {
+    if (seasons.length > 0 && !seasons.includes(selectedSeason)) {
+      setSelectedSeason(seasons[0]);
+    }
+  }, [seasons, selectedSeason]);
 
   const seasonEpisodes = useMemo(
     () => episodes.filter((e) => e.season === selectedSeason),
@@ -65,11 +125,20 @@ export function ShowDetailView({
       <div
         className={`relative overflow-hidden rounded-2xl border border-white/10 ${show.artClass}`}
       >
+        {(show.backdropImage || show.posterUrl) && (
+          <img
+            src={show.backdropImage || show.posterUrl}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover opacity-35"
+          />
+        )}
         <div
           className="absolute inset-0"
           style={{
             background:
-              'radial-gradient(55% 80% at 85% 30%, rgba(255, 213, 146, 0.18), transparent 70%), linear-gradient(90deg, rgba(14,12,22,0.94) 0%, rgba(14,12,22,0.72) 55%, rgba(14,12,22,0.3) 100%)',
+              'radial-gradient(55% 80% at 85% 30%, rgba(255, 213, 146, 0.18), transparent 70%), linear-gradient(90deg, rgba(14,12,22,0.95) 0%, rgba(14,12,22,0.74) 55%, rgba(14,12,22,0.34) 100%)',
           }}
         />
         <div className="relative z-10 p-6 sm:p-10 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
@@ -88,8 +157,8 @@ export function ShowDetailView({
               Created by {show.directorOrCreator} · {show.genres.join(' · ')}
             </p>
 
-            {nextToPlay && (
-              <div className="mt-6">
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              {nextToPlay && (
                 <button
                   type="button"
                   onClick={() => onPlayEpisode(show, nextToPlay)}
@@ -100,8 +169,23 @@ export function ShowDetailView({
                     ? `Resume S${nextToPlay.season} E${nextToPlay.episode}`
                     : `Play S${nextToPlay.season} E${nextToPlay.episode}`}
                 </button>
-              </div>
-            )}
+              )}
+              {show.trailerKey && (
+                <button
+                  type="button"
+                  aria-pressed={showTrailer}
+                  onClick={() => setShowTrailer((v) => !v)}
+                  className={`px-4 py-2.5 rounded-lg border text-sm font-medium inline-flex items-center gap-2 transition-colors ${
+                    showTrailer
+                      ? 'border-[#FFD592] bg-[#FFD592]/15 text-[#FFD592]'
+                      : 'border-white/15 bg-white/5 text-[#F3EFF8] hover:bg-white/10'
+                  }`}
+                >
+                  <Film className="w-4 h-4" />
+                  {showTrailer ? 'Hide trailer' : 'Watch trailer'}
+                </button>
+              )}
+            </div>
           </div>
 
           {show.posterUrl && (
@@ -117,16 +201,30 @@ export function ShowDetailView({
         </div>
       </div>
 
+      {showTrailer && show.trailerKey && (
+        <div className="aspect-video max-w-4xl rounded-2xl overflow-hidden border border-white/15 bg-black shadow-2xl">
+          <iframe
+            title={`${show.title} official trailer`}
+            src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(
+              show.trailerKey
+            )}?autoplay=1&rel=0`}
+            allow="autoplay; encrypted-media; picture-in-picture"
+            allowFullScreen
+            className="w-full h-full border-0"
+          />
+        </div>
+      )}
+
       {/* Season Tabs */}
       {seasons.length > 0 && (
-        <div className="flex items-center gap-2 border-b border-white/10 pb-3">
+        <div className="flex items-center gap-2 border-b border-white/10 pb-3 overflow-x-auto">
           {seasons.map((seasonNum) => (
             <button
               key={seasonNum}
               type="button"
               aria-pressed={selectedSeason === seasonNum}
               onClick={() => setSelectedSeason(seasonNum)}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors tabular-nums ${
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors tabular-nums whitespace-nowrap ${
                 selectedSeason === seasonNum
                   ? 'bg-[#F3EFF8] text-[#0E0C16]'
                   : 'text-[#B9B2CE] hover:text-[#F3EFF8] hover:bg-white/5'
@@ -136,6 +234,10 @@ export function ShowDetailView({
             </button>
           ))}
         </div>
+      )}
+
+      {loadingEpisodes && episodes.length === 0 && (
+        <p className="text-sm text-[#B9B2CE]">Loading TMDB seasons and episodes...</p>
       )}
 
       {/* Episode Grid */}
@@ -154,7 +256,7 @@ export function ShowDetailView({
                 title={`Episode ${ep.episode}`}
                 subtitle={`${formatTimecode(ep.durationSeconds)} · ${ep.quality}`}
                 artClass={ep.artClass}
-                posterUrl={show.posterUrl}
+                posterUrl={ep.stillUrl || show.posterUrl}
                 aspect="landscape"
                 progressRatio={pct}
                 watched={ep.watched}

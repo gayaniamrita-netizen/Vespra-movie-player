@@ -1,4 +1,4 @@
-import { Info, Play } from 'lucide-react';
+import { Info, Play, RefreshCw } from 'lucide-react';
 import { EpisodeItem, MediaItem } from '../../utils/libraryEngine';
 import { formatTimecode } from '../../utils/scrollMath';
 import { PosterArt } from './PosterArt';
@@ -6,6 +6,9 @@ import { PosterArt } from './PosterArt';
 interface HomeViewProps {
   catalog: MediaItem[];
   couchMode: boolean;
+  syncingTmdb?: boolean;
+  lastTmdbSyncAt?: string | null;
+  onSyncTmdbUpdates?: () => void;
   onPlayMedia: (media: MediaItem, episode?: EpisodeItem) => void;
   onOpenDetail: (media: MediaItem) => void;
   onOpenImporter: () => void;
@@ -14,13 +17,19 @@ interface HomeViewProps {
 export function HomeView({
   catalog,
   couchMode,
+  syncingTmdb,
+  lastTmdbSyncAt,
+  onSyncTmdbUpdates,
   onPlayMedia,
   onOpenDetail,
   onOpenImporter,
 }: HomeViewProps) {
   const ownedItems = catalog.filter((m) => m.inLibrary);
+  const moviesShelf = catalog.filter((m) => m.kind === 'movie').slice(0, 12);
+  const seriesShelf = catalog.filter((m) => m.kind === 'series').slice(0, 12);
+  const topRated = [...catalog].sort((a, b) => b.rating - a.rating).slice(0, 6);
 
-  // Featured hero item: first in-progress movie, or first owned movie
+  // Featured hero item: prefer in-progress movie, otherwise top TMDB movie with backdrop & trailer
   const heroItem =
     ownedItems.find(
       (m) =>
@@ -28,8 +37,14 @@ export function HomeView({
         m.progressSeconds > 0 &&
         m.progressSeconds < m.durationSeconds * 0.95
     ) ??
-    ownedItems.find((m) => m.kind === 'movie') ??
+    catalog.find(
+      (m) => m.kind === 'movie' && Boolean(m.backdropImage) && Boolean(m.trailerKey)
+    ) ??
     catalog[0];
+
+  const heroHasDirectStream = Boolean(
+    heroItem && (heroItem.fileUrl || (heroItem.streamSources?.length ?? 0) > 0)
+  );
 
   // Continue watching: in-progress movies + in-progress series episodes
   const continueItems: Array<{
@@ -74,18 +89,6 @@ export function HomeView({
     }
   }
 
-  const highlyRated = [...ownedItems]
-    .sort((a, b) => b.rating - a.rating)
-    .slice(0, 6);
-
-  const unwatched = ownedItems
-    .filter((m) => !m.watched && m.progressSeconds === 0)
-    .slice(0, 6);
-
-  const fourKHdr = ownedItems
-    .filter((m) => m.quality.includes('4K') || m.quality.includes('Dolby Vision'))
-    .slice(0, 6);
-
   const heroPct =
     heroItem && heroItem.durationSeconds > 0
       ? Math.round((heroItem.progressSeconds / heroItem.durationSeconds) * 100)
@@ -99,11 +102,26 @@ export function HomeView({
           aria-label="Featured film"
           className={`relative overflow-hidden rounded-2xl border border-white/10 ${heroItem.artClass}`}
         >
+          {((heroItem.backdropImage?.startsWith('https://')
+            ? heroItem.backdropImage
+            : undefined) || heroItem.posterUrl) && (
+            <img
+              src={
+                (heroItem.backdropImage?.startsWith('https://')
+                  ? heroItem.backdropImage
+                  : undefined) || heroItem.posterUrl
+              }
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-35"
+            />
+          )}
           <div
             className="absolute inset-0"
             style={{
               background:
-                'radial-gradient(60% 80% at 82% 28%, rgba(255, 154, 92, 0.22), transparent 70%), linear-gradient(90deg, rgba(14,12,22,0.92) 0%, rgba(14,12,22,0.68) 55%, rgba(14,12,22,0.28) 100%)',
+                'radial-gradient(60% 80% at 82% 28%, rgba(255, 154, 92, 0.22), transparent 70%), linear-gradient(90deg, rgba(14,12,22,0.94) 0%, rgba(14,12,22,0.72) 55%, rgba(14,12,22,0.34) 100%)',
             }}
           />
 
@@ -154,7 +172,11 @@ export function HomeView({
                   className="px-5 py-2.5 rounded-lg bg-[#F3EFF8] text-[#0E0C16] text-sm font-semibold flex items-center gap-2 hover:bg-white transition-colors whitespace-nowrap"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  {heroItem.progressSeconds > 0 ? 'Resume' : 'Play'}
+                  {heroHasDirectStream
+                    ? heroItem.progressSeconds > 0
+                      ? 'Resume'
+                      : 'Play'
+                    : 'Play trailer'}
                 </button>
                 <button
                   type="button"
@@ -227,29 +249,80 @@ export function HomeView({
         </section>
       )}
 
-      {/* Highly Rated Shelf */}
-      <MediaShelf
-        title="Highly rated"
-        items={highlyRated}
-        couchMode={couchMode}
-        onSelect={onOpenDetail}
-      />
+      {/* Trending & Latest Movies (TMDB) */}
+      {moviesShelf.length > 0 && (
+        <section aria-label="Trending and latest movies from TMDB">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div className="flex items-baseline gap-3">
+              <h2 className="text-lg font-semibold text-[#F3EFF8]">
+                Trending &amp; latest movies
+              </h2>
+              {lastTmdbSyncAt && (
+                <span className="text-xs text-[#B9B2CE]/80 tabular-nums">
+                  TMDB synced{' '}
+                  {new Date(lastTmdbSyncAt).toLocaleTimeString([], {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })}
+                </span>
+              )}
+            </div>
+            {onSyncTmdbUpdates && (
+              <button
+                type="button"
+                disabled={syncingTmdb}
+                onClick={onSyncTmdbUpdates}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-[#1C1929] text-xs font-medium text-[#FFD592] hover:border-[#FFD592]/40 disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${syncingTmdb ? 'animate-spin' : ''}`}
+                />
+                {syncingTmdb ? 'Updating...' : 'Sync TMDB'}
+              </button>
+            )}
+          </div>
+          <div
+            className={`grid gap-4 ${
+              couchMode
+                ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'
+                : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6'
+            }`}
+          >
+            {moviesShelf.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onOpenDetail(item)}
+                className="group text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD592] transition-transform hover:-translate-y-1"
+              >
+                <PosterArt
+                  title={item.title}
+                  subtitle={`${item.year} · Film · ★ ${item.rating.toFixed(1)}`}
+                  artClass={item.artClass}
+                  posterUrl={item.posterUrl}
+                  inLibrary={item.inLibrary}
+                />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
-      {/* Unwatched Shelf */}
-      {unwatched.length > 0 && (
+      {/* Popular & On-Air TV Series (TMDB) */}
+      {seriesShelf.length > 0 && (
         <MediaShelf
-          title="Not watched yet"
-          items={unwatched}
+          title="Popular & on-air TV series"
+          items={seriesShelf}
           couchMode={couchMode}
           onSelect={onOpenDetail}
         />
       )}
 
-      {/* 4K & Dolby Vision Shelf */}
-      {fourKHdr.length > 0 && (
+      {/* Top Rated Shelf */}
+      {topRated.length > 0 && (
         <MediaShelf
-          title="4K and Dolby Vision"
-          items={fourKHdr}
+          title="Top rated on TMDB"
+          items={topRated}
           couchMode={couchMode}
           onSelect={onOpenDetail}
         />

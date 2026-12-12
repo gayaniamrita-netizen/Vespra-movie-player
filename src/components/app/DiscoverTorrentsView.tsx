@@ -22,12 +22,17 @@ import { PosterArt } from './PosterArt';
 
 interface DiscoveredResult {
   identifier: string;
+  tmdbId?: number;
   title: string;
   kind: MediaKind;
   year: number;
+  rating?: number;
+  genres?: string[];
   synopsis: string;
   directorOrCreator: string;
   posterUrl?: string;
+  backdropImage?: string;
+  trailerKey?: string;
   downloads: number;
   streamSources: StreamSource[];
   torrentInfo?: TorrentInfo;
@@ -79,16 +84,21 @@ export function DiscoverTorrentsView({
   const toMediaItem = (entry: DiscoveredResult): MediaItem => {
     const topStream = entry.streamSources[0];
     return {
-      id: `archive-${entry.identifier}`,
+      id: entry.tmdbId
+        ? `tmdb-${entry.kind}-${entry.tmdbId}`
+        : `archive-${entry.identifier}`,
+      tmdbId: entry.tmdbId,
       kind: entry.kind,
       title: entry.title,
       year: entry.year,
-      genres: [entry.kind === 'series' ? 'Mystery' : 'Drama'],
-      rating: 8.2,
-      quality: topStream?.label || '1080p',
-      codec: topStream?.format || 'H.264',
+      genres: entry.genres?.length
+        ? entry.genres
+        : [entry.kind === 'series' ? 'Mystery' : 'Drama'],
+      rating: entry.rating ?? 8.2,
+      quality: topStream?.label || 'HD / 4K',
+      codec: topStream?.format || 'TMDB Catalog',
       audio: 'AAC 2.0',
-      durationSeconds: 5400,
+      durationSeconds: entry.kind === 'series' ? 2880 : 5400,
       progressSeconds: 0,
       inLibrary: true,
       watched: false,
@@ -96,11 +106,51 @@ export function DiscoverTorrentsView({
       directorOrCreator: entry.directorOrCreator,
       artClass: 'art-harbour',
       posterUrl: entry.posterUrl,
-      archiveIdentifier: entry.identifier,
+      backdropImage: entry.backdropImage,
+      trailerKey: entry.trailerKey,
+      archiveIdentifier: entry.streamSources.length > 0 ? entry.identifier : undefined,
       streamSources: entry.streamSources,
       torrentInfo: entry.torrentInfo,
       chapters: [{ title: 'Opening', atSeconds: 0 }],
     };
+  };
+
+  const handlePlayEntry = async (entry: DiscoveredResult, preferredRes?: string) => {
+    const baseItem = toMediaItem(entry);
+    if (
+      entry.streamSources.length === 0 &&
+      entry.tmdbId &&
+      !baseItem.trailerKey
+    ) {
+      try {
+        const res = await fetch(
+          `/api/tmdb/details?id=${entry.tmdbId}&kind=${entry.kind}`
+        );
+        if (res.ok) {
+          const details = (await res.json()) as {
+            trailerKey?: string;
+            directorOrCreator?: string;
+            durationSeconds?: number;
+            backdropImage?: string;
+          };
+          onPlayDiscovered(
+            {
+              ...baseItem,
+              trailerKey: details.trailerKey ?? baseItem.trailerKey,
+              directorOrCreator:
+                details.directorOrCreator ?? baseItem.directorOrCreator,
+              durationSeconds: details.durationSeconds ?? baseItem.durationSeconds,
+              backdropImage: details.backdropImage ?? baseItem.backdropImage,
+            },
+            preferredRes
+          );
+          return;
+        }
+      } catch {
+        // Fallback cleanly to base item
+      }
+    }
+    onPlayDiscovered(baseItem, preferredRes);
   };
 
   const handleFastDownload = async (entry: DiscoveredResult) => {
@@ -156,18 +206,21 @@ export function DiscoverTorrentsView({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            runSearch(query, kindFilter);
+            const formQ = String(new FormData(e.currentTarget).get('q') ?? query);
+            if (formQ !== query) setQuery(formQ);
+            runSearch(formQ, kindFilter);
           }}
           className="flex flex-wrap items-center gap-2.5"
         >
           <div className="relative">
             <Search className="w-4 h-4 text-[#B9B2CE] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              name="q"
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search movies or series (e.g. Metropolis, Sintel)..."
-              aria-label="Search online movies and torrent archives"
+              placeholder="Search modern movies or TV series (e.g. Dune, Avatar)..."
+              aria-label="Search modern TMDB movies and TV series"
               className="w-64 sm:w-80 pl-9 pr-3 py-2 rounded-lg bg-[#1C1929] border border-white/10 text-sm text-[#F3EFF8] placeholder:text-[#B9B2CE]/60 focus:outline-none focus:border-[#FFD592]"
             />
           </div>
@@ -225,10 +278,10 @@ export function DiscoverTorrentsView({
       ) : results.length === 0 ? (
         <div className="rounded-2xl border border-white/10 bg-[#1C1929]/50 p-12 text-center">
           <p className="text-base font-medium text-[#F3EFF8]">
-            No playable open-access streams found for that search
+            No TMDB-supported movies or series found for that search
           </p>
           <p className="mt-1 text-sm text-[#B9B2CE]">
-            Try searching classic or open cinema titles such as Sintel, Metropolis, or His Girl Friday.
+            Try searching recent movies or TV series with TMDB posters and trailers such as Dune, Avatar, or Severance.
           </p>
         </div>
       ) : (
@@ -237,8 +290,9 @@ export function DiscoverTorrentsView({
             const mediaObj = toMediaItem(entry);
             const alreadyInLib = catalog.some(
               (c) =>
-                c.archiveIdentifier === entry.identifier ||
-                c.title.toLowerCase() === entry.title.toLowerCase()
+                (entry.tmdbId && c.tmdbId === entry.tmdbId && c.inLibrary) ||
+                (c.archiveIdentifier === entry.identifier && c.inLibrary) ||
+                (c.title.toLowerCase() === entry.title.toLowerCase() && c.inLibrary)
             );
             const chosenRes =
               selectedResMap[entry.identifier] ??
@@ -278,9 +332,13 @@ export function DiscoverTorrentsView({
                 <div className="flex-1 min-w-0 flex flex-col justify-between gap-3">
                   <div>
                     <p className="text-xs font-medium text-[#FFD592] tabular-nums">
-                      {entry.year} · {entry.kind === 'series' ? 'TV Series' : 'Film'} ·{' '}
-                      {entry.streamSources.length} resolution
-                      {entry.streamSources.length === 1 ? '' : 's'}
+                      {entry.year} · {entry.kind === 'series' ? 'TV Series' : 'Film'}
+                      {entry.rating ? ` · ★ ${entry.rating.toFixed(1)}` : ''} ·{' '}
+                      {entry.streamSources.length > 0
+                        ? `${entry.streamSources.length} resolution${
+                            entry.streamSources.length === 1 ? '' : 's'
+                          }`
+                        : 'TMDB live catalog'}
                     </p>
                     <h2 className="mt-0.5 text-lg font-semibold text-[#F3EFF8] truncate">
                       {entry.title}
@@ -291,42 +349,46 @@ export function DiscoverTorrentsView({
                   </div>
 
                   {/* Resolution Pills */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {entry.streamSources.map((src) => {
-                      const active = chosenRes === src.label;
-                      return (
-                        <button
-                          key={src.label}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() =>
-                            setSelectedResMap((prev) => ({
-                              ...prev,
-                              [entry.identifier]: src.label,
-                            }))
-                          }
-                          className={`px-2.5 py-1 rounded text-[11px] font-semibold tabular-nums border transition-colors ${
-                            active
-                              ? 'bg-[#F3EFF8] text-[#0E0C16] border-[#F3EFF8]'
-                              : 'bg-white/5 text-[#B9B2CE] border-white/10 hover:text-white'
-                          }`}
-                        >
-                          {src.label}
-                          {src.sizeBytes ? ` (${formatBytesHuman(src.sizeBytes)})` : ''}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {entry.streamSources.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {entry.streamSources.map((src) => {
+                        const active = chosenRes === src.label;
+                        return (
+                          <button
+                            key={src.label}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() =>
+                              setSelectedResMap((prev) => ({
+                                ...prev,
+                                [entry.identifier]: src.label,
+                              }))
+                            }
+                            className={`px-2.5 py-1 rounded text-[11px] font-semibold tabular-nums border transition-colors ${
+                              active
+                                ? 'bg-[#F3EFF8] text-[#0E0C16] border-[#F3EFF8]'
+                                : 'bg-white/5 text-[#B9B2CE] border-white/10 hover:text-white'
+                            }`}
+                          >
+                            {src.label}
+                            {src.sizeBytes ? ` (${formatBytesHuman(src.sizeBytes)})` : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {/* Actions Row */}
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => onPlayDiscovered(mediaObj, chosenRes)}
+                      onClick={() => handlePlayEntry(entry, chosenRes)}
                       className="px-3.5 py-2 rounded-lg bg-[#F3EFF8] text-[#0E0C16] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white transition-colors whitespace-nowrap"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      Play online
+                      {entry.streamSources.length > 0
+                        ? 'Play online'
+                        : 'Play trailer'}
                     </button>
 
                     {entry.torrentInfo?.torrentUrl && (

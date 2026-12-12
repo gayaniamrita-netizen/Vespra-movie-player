@@ -28,6 +28,7 @@ const ALLOWED_MEDIA_HOSTS = [
   'download.blender.org',
   'commondatastorage.googleapis.com',
   'upload.wikimedia.org',
+  'image.tmdb.org',
 ];
 
 export function isAllowedRemoteMediaUrl(rawUrl: string): boolean {
@@ -318,3 +319,161 @@ export function pickBestWikipediaPoster(
     synopsis: best.extract ? best.extract.slice(0, 320) : undefined,
   };
 }
+
+export const TMDB_POSTER_BASE = 'https://image.tmdb.org/t/p/w500';
+export const TMDB_BACKDROP_BASE = 'https://image.tmdb.org/t/p/w1280';
+export const TMDB_STILL_BASE = 'https://image.tmdb.org/t/p/w500';
+
+const TMDB_MOVIE_GENRE_MAP: Record<number, string> = {
+  28: 'Action',
+  12: 'Adventure',
+  16: 'Animation',
+  35: 'Comedy',
+  80: 'Crime',
+  99: 'Documentary',
+  18: 'Drama',
+  10751: 'Family',
+  14: 'Fantasy',
+  36: 'History',
+  27: 'Horror',
+  10402: 'Music',
+  9648: 'Mystery',
+  10749: 'Romance',
+  878: 'Sci-Fi',
+  10770: 'Drama',
+  53: 'Thriller',
+  10752: 'War',
+  37: 'Western',
+};
+
+const TMDB_TV_GENRE_MAP: Record<number, string> = {
+  10759: 'Action',
+  16: 'Animation',
+  35: 'Comedy',
+  80: 'Crime',
+  99: 'Documentary',
+  18: 'Drama',
+  10751: 'Family',
+  10762: 'Kids',
+  9648: 'Mystery',
+  10763: 'News',
+  10764: 'Reality',
+  10765: 'Sci-Fi',
+  10766: 'Drama',
+  10767: 'Talk',
+  10768: 'Thriller',
+  37: 'Western',
+};
+
+export interface TmdbSearchResult {
+  id: number;
+  media_type?: 'movie' | 'tv' | 'person';
+  title?: string;
+  name?: string;
+  original_title?: string;
+  original_name?: string;
+  overview?: string;
+  poster_path?: string | null;
+  backdrop_path?: string | null;
+  release_date?: string;
+  first_air_date?: string;
+  vote_average?: number;
+  popularity?: number;
+  genre_ids?: number[];
+  genres?: Array<{ id: number; name: string }>;
+}
+
+export interface TmdbVideoEntry {
+  key?: string;
+  site?: string;
+  type?: string;
+  official?: boolean;
+}
+
+export function buildTmdbImageUrl(
+  path: string | null | undefined,
+  size: 'poster' | 'backdrop' | 'still' = 'poster'
+): string | undefined {
+  if (!path) return undefined;
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (size === 'backdrop') return `${TMDB_BACKDROP_BASE}${cleanPath}`;
+  if (size === 'still') return `${TMDB_STILL_BASE}${cleanPath}`;
+  return `${TMDB_POSTER_BASE}${cleanPath}`;
+}
+
+export function mapTmdbGenreIds(
+  genreIds: number[] | undefined,
+  kind: 'movie' | 'series'
+): string[] {
+  if (!genreIds || genreIds.length === 0) return ['Drama'];
+  const dict = kind === 'series' ? TMDB_TV_GENRE_MAP : TMDB_MOVIE_GENRE_MAP;
+  const mapped = genreIds
+    .map((id) => dict[id])
+    .filter((name): name is string => Boolean(name));
+  const unique = Array.from(new Set(mapped));
+  return unique.length > 0 ? unique.slice(0, 3) : ['Drama'];
+}
+
+export function pickBestTmdbMatch(
+  results: TmdbSearchResult[],
+  queryTitle: string,
+  kind: 'movie' | 'series',
+  targetYear?: number
+): TmdbSearchResult | null {
+  const candidates = results.filter((r) => Boolean(r.poster_path));
+  if (candidates.length === 0) return null;
+
+  const qLower = queryTitle.trim().toLowerCase();
+
+  const scored = candidates
+    .map((r) => {
+      const candidateTitle = (
+        kind === 'series'
+          ? r.name || r.original_name || r.title
+          : r.title || r.original_title || r.name
+      )?.trim() ?? '';
+      const cLower = candidateTitle.toLowerCase();
+      const dateStr = kind === 'series' ? r.first_air_date : r.release_date;
+      const relYear = dateStr ? Number(dateStr.slice(0, 4)) : undefined;
+
+      let score = 0;
+      if (cLower === qLower) score += 120;
+      else if (titlesMatchClosely(candidateTitle, queryTitle)) score += 75;
+      else if (cLower.includes(qLower) || qLower.includes(cLower)) score += 35;
+      else score -= 40;
+
+      if (targetYear && relYear) {
+        const diff = Math.abs(relYear - targetYear);
+        if (diff === 0) score += 45;
+        else if (diff <= 1) score += 25;
+        else if (diff <= 3) score += 10;
+      }
+
+      score += Math.min(20, (r.popularity ?? 0) * 0.15);
+      return { r, score, candidateTitle };
+    })
+    .filter((entry) => entry.score > 10)
+    .sort((a, b) => b.score - a.score);
+
+  return scored[0]?.r ?? null;
+}
+
+export function pickBestTmdbTrailerKey(
+  videos: TmdbVideoEntry[] | undefined
+): string | undefined {
+  if (!videos || videos.length === 0) return undefined;
+  const youtube = videos.filter(
+    (v) => v.site === 'YouTube' && Boolean(v.key)
+  );
+  if (youtube.length === 0) return undefined;
+
+  const prioritized = [...youtube].sort((a, b) => {
+    const score = (v: TmdbVideoEntry) =>
+      (v.type === 'Trailer' ? 40 : v.type === 'Teaser' ? 20 : 5) +
+      (v.official ? 15 : 0);
+    return score(b) - score(a);
+  });
+
+  return prioritized[0]?.key;
+}
+

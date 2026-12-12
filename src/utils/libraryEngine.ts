@@ -50,6 +50,7 @@ export interface EpisodeItem {
   filename?: string;
   streamSources?: StreamSource[];
   torrentInfo?: TorrentInfo;
+  stillUrl?: string;
 }
 
 export interface MediaItem {
@@ -72,6 +73,10 @@ export interface MediaItem {
   posterUrl?: string;
   backdropImage?: string;
   archiveIdentifier?: string;
+  tmdbId?: number;
+  trailerKey?: string;
+  tmdbFeed?: 'trending' | 'now_playing' | 'on_the_air' | 'top_rated';
+  updatedAt?: string;
   streamSources?: StreamSource[];
   torrentInfo?: TorrentInfo;
   chapters: ChapterMark[];
@@ -319,3 +324,77 @@ export function selectStreamByResolution(
   }
   return sorted.find((s) => s.label === preferredLabel) ?? sorted[0];
 }
+
+export const MIN_MODERN_RELEASE_YEAR = 2015;
+
+export function isModernTmdbSupportedItem(item: MediaItem): boolean {
+  if (item.fileUrl) return true;
+  if (!item.tmdbId) return false;
+  if (!item.posterUrl || !item.posterUrl.includes('image.tmdb.org')) return false;
+  if (item.year < MIN_MODERN_RELEASE_YEAR) return false;
+  return Boolean(
+    item.trailerKey || (item.streamSources && item.streamSources.length > 0)
+  );
+}
+
+export function mergeTmdbUpdatesIntoCatalog(
+  existing: MediaItem[],
+  incoming: MediaItem[]
+): MediaItem[] {
+  const byTmdbKey = new Map<string, MediaItem>();
+  const byTitleKindKey = new Map<string, MediaItem>();
+
+  for (const inc of incoming) {
+    if (!isModernTmdbSupportedItem(inc)) continue;
+    if (inc.tmdbId) {
+      byTmdbKey.set(`${inc.kind}:${inc.tmdbId}`, inc);
+    }
+    byTitleKindKey.set(`${inc.kind}:${inc.title.trim().toLowerCase()}`, inc);
+  }
+
+  const matchedIds = new Set<string>();
+  const updatedExisting = existing
+    .filter((item) => isModernTmdbSupportedItem(item))
+    .map((item) => {
+      const tmdbMatch = item.tmdbId
+        ? byTmdbKey.get(`${item.kind}:${item.tmdbId}`)
+        : undefined;
+      const titleMatch = byTitleKindKey.get(
+        `${item.kind}:${item.title.trim().toLowerCase()}`
+      );
+      const match = tmdbMatch ?? titleMatch;
+      if (!match) return item;
+
+      if (match.tmdbId) {
+        matchedIds.add(`${match.kind}:${match.tmdbId}`);
+      }
+      matchedIds.add(`${match.kind}:${match.title.trim().toLowerCase()}`);
+
+      return {
+        ...item,
+        tmdbId: match.tmdbId ?? item.tmdbId,
+        year: match.year || item.year,
+        posterUrl: match.posterUrl || item.posterUrl,
+        backdropImage: match.backdropImage || item.backdropImage,
+        rating: match.rating > 0 ? match.rating : item.rating,
+        synopsis:
+          item.synopsis.startsWith('Imported locally') || item.tmdbId
+            ? match.synopsis || item.synopsis
+            : item.synopsis,
+        genres: match.genres.length > 0 && item.tmdbId ? match.genres : item.genres,
+        trailerKey: match.trailerKey ?? item.trailerKey,
+        tmdbFeed: match.tmdbFeed ?? item.tmdbFeed,
+        updatedAt: match.updatedAt ?? item.updatedAt,
+      };
+    });
+
+  const additions = incoming.filter((inc) => {
+    if (!isModernTmdbSupportedItem(inc)) return false;
+    const tKey = inc.tmdbId ? `${inc.kind}:${inc.tmdbId}` : '';
+    const nKey = `${inc.kind}:${inc.title.trim().toLowerCase()}`;
+    return (!tKey || !matchedIds.has(tKey)) && !matchedIds.has(nKey);
+  });
+
+  return [...updatedExisting, ...additions];
+}
+

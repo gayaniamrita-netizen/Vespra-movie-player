@@ -43,6 +43,8 @@ interface AppShellProps {
   dualSubtitles: boolean;
   sharingEnabled: boolean;
   fetchingPosters?: boolean;
+  syncingTmdb?: boolean;
+  lastTmdbSyncAt?: string | null;
   onToggleCouchMode: () => void;
   onToggleDualSubtitles: () => void;
   onToggleSharing: () => void;
@@ -54,12 +56,22 @@ interface AppShellProps {
     mediaId: string,
     patch: {
       posterUrl?: string;
+      backdropImage?: string;
       streamSources?: StreamSource[];
       torrentInfo?: TorrentInfo;
       archiveIdentifier?: string;
+      tmdbId?: number;
+      trailerKey?: string;
+      directorOrCreator?: string;
+      durationSeconds?: number;
+      episodes?: EpisodeItem[];
+      genres?: string[];
+      rating?: number;
+      synopsis?: string;
     }
   ) => void;
   onRefreshPosters: () => void;
+  onSyncTmdbUpdates?: () => void;
   onSaveProgress: (
     mediaId: string,
     episodeId: string | undefined,
@@ -79,6 +91,8 @@ export function AppShell({
   dualSubtitles,
   sharingEnabled,
   fetchingPosters,
+  syncingTmdb,
+  lastTmdbSyncAt,
   onToggleCouchMode,
   onToggleDualSubtitles,
   onToggleSharing,
@@ -86,6 +100,7 @@ export function AppShell({
   onAddOnlineItem,
   onAttachMetadata,
   onRefreshPosters,
+  onSyncTmdbUpdates,
   onSaveProgress,
   onToggleWatched,
   onClearHistory,
@@ -121,7 +136,9 @@ export function AppShell({
         m.progressSeconds > 0 &&
         m.progressSeconds < m.durationSeconds * 0.95
     ) ??
-    catalog.find((m) => m.inLibrary && m.kind === 'movie');
+    catalog.find((m) => m.inLibrary && m.kind === 'movie') ??
+    catalog.find((m) => m.kind === 'movie' && Boolean(m.trailerKey)) ??
+    catalog[0];
 
   const handleSelectItem = (item: MediaItem) => {
     if (item.kind === 'series') {
@@ -304,6 +321,9 @@ export function AppShell({
             <HomeView
               catalog={catalog}
               couchMode={couchMode}
+              syncingTmdb={syncingTmdb}
+              lastTmdbSyncAt={lastTmdbSyncAt}
+              onSyncTmdbUpdates={onSyncTmdbUpdates}
               onPlayMedia={handlePlayMedia}
               onOpenDetail={handleSelectItem}
               onOpenImporter={() => setImporterOpen(true)}
@@ -326,7 +346,10 @@ export function AppShell({
               catalog={catalog}
               couchMode={couchMode}
               fetchingPosters={fetchingPosters}
+              syncingTmdb={syncingTmdb}
+              lastTmdbSyncAt={lastTmdbSyncAt}
               onRefreshPosters={onRefreshPosters}
+              onSyncTmdbUpdates={onSyncTmdbUpdates}
               onSelectItem={handleSelectItem}
             />
           )}
@@ -347,7 +370,10 @@ export function AppShell({
                 catalog={catalog}
                 couchMode={couchMode}
                 fetchingPosters={fetchingPosters}
+                syncingTmdb={syncingTmdb}
+                lastTmdbSyncAt={lastTmdbSyncAt}
                 onRefreshPosters={onRefreshPosters}
+                onSyncTmdbUpdates={onSyncTmdbUpdates}
                 onSelectItem={handleSelectItem}
               />
             ))}

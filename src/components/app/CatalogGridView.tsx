@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { RefreshCw, Search } from 'lucide-react';
 import {
   filterAndSortMedia,
   LibraryFilters,
@@ -13,19 +13,40 @@ interface CatalogGridViewProps {
   catalog: MediaItem[];
   couchMode: boolean;
   fetchingPosters?: boolean;
+  syncingTmdb?: boolean;
+  lastTmdbSyncAt?: string | null;
   onRefreshPosters?: () => void;
+  onSyncTmdbUpdates?: () => void;
   onSelectItem: (media: MediaItem) => void;
 }
 
-const GENRES = ['All', 'Drama', 'Sci-Fi', 'Mystery', 'Thriller', 'Romance'];
-const DECADES = ['All', '2020', '2010', '1960', '1940'];
+const BASE_GENRES = [
+  'All',
+  'Action',
+  'Adventure',
+  'Animation',
+  'Comedy',
+  'Crime',
+  'Documentary',
+  'Drama',
+  'Fantasy',
+  'Horror',
+  'Mystery',
+  'Romance',
+  'Sci-Fi',
+  'Thriller',
+];
+const DECADES = ['All', '2020', '2010'];
 
 export function CatalogGridView({
   kind,
   catalog,
   couchMode,
   fetchingPosters,
+  syncingTmdb,
+  lastTmdbSyncAt,
   onRefreshPosters,
+  onSyncTmdbUpdates,
   onSelectItem,
 }: CatalogGridViewProps) {
   const [filters, setFilters] = useState<LibraryFilters>({
@@ -40,6 +61,16 @@ export function CatalogGridView({
     () => filterAndSortMedia(catalog, kind, filters),
     [catalog, filters, kind]
   );
+
+  const availableGenres = useMemo(() => {
+    const present = new Set<string>();
+    for (const item of catalog) {
+      if (item.kind === kind) {
+        for (const g of item.genres) present.add(g);
+      }
+    }
+    return BASE_GENRES.filter((g) => g === 'All' || present.has(g));
+  }, [catalog, kind]);
 
   const resetFilters = () =>
     setFilters({
@@ -59,8 +90,17 @@ export function CatalogGridView({
           </h1>
           <p className="text-sm text-[#B9B2CE]">
             {kind === 'movie'
-              ? 'Browse films with auto-fetched posters, adaptive streaming, and torrent downloads.'
-              : 'Series sorted by rating, with auto-fetched artwork and episode playback.'}
+              ? 'Up-to-date TMDB releases and personal films with official posters, streaming, and torrent downloads.'
+              : 'Live TMDB series and library shows with auto-fetched posters, episode guides, and playback.'}
+            {lastTmdbSyncAt && (
+              <span className="ml-2 text-xs text-[#FFD592]/90 tabular-nums">
+                · Synced{' '}
+                {new Date(lastTmdbSyncAt).toLocaleTimeString([], {
+                  hour: 'numeric',
+                  minute: '2-digit',
+                })}
+              </span>
+            )}
           </p>
         </div>
 
@@ -111,14 +151,28 @@ export function CatalogGridView({
             In library only
           </button>
 
+          {onSyncTmdbUpdates && (
+            <button
+              type="button"
+              disabled={syncingTmdb}
+              onClick={onSyncTmdbUpdates}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium border border-[#FFD592]/30 bg-[#FFD592]/10 text-[#FFD592] hover:border-[#FFD592]/60 disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${syncingTmdb ? 'animate-spin' : ''}`}
+              />
+              {syncingTmdb ? 'Updating TMDB...' : 'Sync TMDB'}
+            </button>
+          )}
+
           {onRefreshPosters && (
             <button
               type="button"
               disabled={fetchingPosters}
               onClick={onRefreshPosters}
-              className="px-3.5 py-2 rounded-lg text-sm font-medium border border-white/10 bg-[#1C1929] text-[#FFD592] hover:border-[#FFD592]/40 disabled:opacity-50 transition-colors whitespace-nowrap"
+              className="px-3.5 py-2 rounded-lg text-sm font-medium border border-white/10 bg-[#1C1929] text-[#B9B2CE] hover:text-white hover:border-white/25 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
-              {fetchingPosters ? 'Fetching posters...' : 'Fetch posters'}
+              {fetchingPosters ? 'Fetching posters...' : 'Refresh posters'}
             </button>
           )}
         </div>
@@ -127,7 +181,7 @@ export function CatalogGridView({
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-y border-white/10 py-3">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by genre">
-          {GENRES.map((genre) => (
+          {availableGenres.map((genre) => (
             <button
               key={genre}
               type="button"

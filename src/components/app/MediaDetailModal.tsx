@@ -1,5 +1,7 @@
-import { Check, Play, RotateCcw, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, Film, Play, RotateCcw, X } from 'lucide-react';
 import {
+  EpisodeItem,
   MediaItem,
   StreamSource,
   TorrentInfo,
@@ -19,9 +21,18 @@ interface MediaDetailModalProps {
     mediaId: string,
     patch: {
       posterUrl?: string;
+      backdropImage?: string;
       streamSources?: StreamSource[];
       torrentInfo?: TorrentInfo;
       archiveIdentifier?: string;
+      tmdbId?: number;
+      trailerKey?: string;
+      directorOrCreator?: string;
+      durationSeconds?: number;
+      episodes?: EpisodeItem[];
+      genres?: string[];
+      rating?: number;
+      synopsis?: string;
     }
   ) => void;
   onClose: () => void;
@@ -34,6 +45,42 @@ export function MediaDetailModal({
   onAttachMetadata,
   onClose,
 }: MediaDetailModalProps) {
+  const [showTrailer, setShowTrailer] = useState(false);
+
+  useEffect(() => {
+    setShowTrailer(false);
+  }, [media.id]);
+
+  useEffect(() => {
+    if (
+      !media.tmdbId ||
+      !onAttachMetadata ||
+      (media.trailerKey && media.directorOrCreator !== 'TMDB Catalog')
+    ) {
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/tmdb/details?id=${media.tmdbId}&kind=${media.kind}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || cancelled) return;
+        onAttachMetadata(media.id, {
+          posterUrl: data.posterUrl,
+          backdropImage: data.backdropImage,
+          trailerKey: data.trailerKey,
+          directorOrCreator: data.directorOrCreator,
+          durationSeconds: data.durationSeconds,
+          genres: data.genres,
+          rating: data.rating,
+          synopsis: data.synopsis,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [media.directorOrCreator, media.id, media.kind, media.tmdbId, media.trailerKey, onAttachMetadata]);
+
   const pct =
     media.durationSeconds > 0
       ? Math.round((media.progressSeconds / media.durationSeconds) * 100)
@@ -49,13 +96,23 @@ export function MediaDetailModal({
       <div className="w-full max-w-3xl my-6 rounded-2xl bg-[#161322] border border-white/10 overflow-hidden shadow-2xl">
         {/* Top Atmospheric Strip */}
         <div className={`relative min-h-[12rem] p-6 flex items-end gap-5 ${media.artClass}`}>
-          {media.posterUrl && (
+          {((media.backdropImage?.startsWith('https://')
+            ? media.backdropImage
+            : undefined) || media.posterUrl) && (
             <img
-              src={media.posterUrl}
+              src={
+                (media.backdropImage?.startsWith('https://')
+                  ? media.backdropImage
+                  : undefined) || media.posterUrl
+              }
               alt=""
               aria-hidden="true"
               referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-35 blur-sm scale-105"
+              className={`absolute inset-0 w-full h-full object-cover ${
+                media.backdropImage?.startsWith('https://')
+                  ? 'opacity-45'
+                  : 'opacity-35 blur-sm scale-105'
+              }`}
             />
           )}
           <div className="absolute inset-0 bg-gradient-to-t from-[#161322] via-[#161322]/65 to-transparent" />
@@ -107,9 +164,11 @@ export function MediaDetailModal({
               className="px-5 py-2.5 rounded-lg bg-[#F3EFF8] text-[#0E0C16] text-sm font-semibold flex items-center gap-2 hover:bg-white transition-colors"
             >
               <Play className="w-4 h-4 fill-current" />
-              {media.progressSeconds > 0 && pct < 98
-                ? `Resume (${formatTimecode(media.progressSeconds)})`
-                : 'Play film'}
+              {media.fileUrl || (media.streamSources?.length ?? 0) > 0
+                ? media.progressSeconds > 0 && pct < 98
+                  ? `Resume (${formatTimecode(media.progressSeconds)})`
+                  : 'Play film'
+                : 'Play trailer'}
             </button>
 
             {media.progressSeconds > 0 && pct < 98 && (
@@ -123,6 +182,22 @@ export function MediaDetailModal({
               </button>
             )}
 
+            {media.trailerKey && (
+              <button
+                type="button"
+                aria-pressed={showTrailer}
+                onClick={() => setShowTrailer((v) => !v)}
+                className={`px-4 py-2.5 rounded-lg border text-sm font-medium flex items-center gap-2 transition-colors ${
+                  showTrailer
+                    ? 'border-[#FFD592] bg-[#FFD592]/15 text-[#FFD592]'
+                    : 'border-white/15 bg-white/5 text-[#F3EFF8] hover:bg-white/10'
+                }`}
+              >
+                <Film className="w-4 h-4" />
+                {showTrailer ? 'Hide trailer' : 'Watch trailer'}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onToggleWatched(media.id)}
@@ -132,6 +207,20 @@ export function MediaDetailModal({
               {media.watched ? 'Mark unwatched' : 'Mark watched'}
             </button>
           </div>
+
+          {showTrailer && media.trailerKey && (
+            <div className="aspect-video w-full rounded-xl overflow-hidden border border-white/15 bg-black">
+              <iframe
+                title={`${media.title} official trailer`}
+                src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(
+                  media.trailerKey
+                )}?autoplay=1&rel=0`}
+                allow="autoplay; encrypted-media; picture-in-picture"
+                allowFullScreen
+                className="w-full h-full border-0"
+              />
+            </div>
+          )}
 
           <TorrentAndDownloadSection
             media={media}

@@ -441,6 +441,16 @@ export function VideoPlayerModal({
                 setShowEndingOverlay(true);
               }}
             />
+          ) : media.trailerKey ? (
+            <iframe
+              title={`${media.title} official TMDB trailer`}
+              src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(
+                media.trailerKey
+              )}?autoplay=1&rel=0`}
+              allow="autoplay; encrypted-media; picture-in-picture"
+              allowFullScreen
+              className="w-full h-full border-0 bg-black"
+            />
           ) : (
             <canvas
               ref={canvasRef}
@@ -468,7 +478,7 @@ export function VideoPlayerModal({
           )}
 
           {/* Opening Title Card */}
-          {showTitleCard && !showEndingOverlay && (
+          {showTitleCard && !showEndingOverlay && (Boolean(videoSrc) || !media.trailerKey) && (
             <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/55 backdrop-blur-sm text-center px-8">
               <span className="text-xs font-semibold tracking-wider text-[#FFD592]">
                 {qualityDisplay}
@@ -485,7 +495,7 @@ export function VideoPlayerModal({
           )}
 
           {/* Pause Screen Overlay */}
-          {!playing && !showTitleCard && !showEndingOverlay && (
+          {!playing && !showTitleCard && !showEndingOverlay && (Boolean(videoSrc) || !media.trailerKey) && (
             <div className="absolute inset-0 z-20 flex flex-col justify-end p-8 md:p-12 bg-gradient-to-t from-[#0E0C16]/95 via-[#0E0C16]/55 to-transparent">
               <span className="text-xs font-medium text-[#FFD592] tabular-nums">
                 Paused · {formatTimecode(currentTime)} · Remaining:{' '}

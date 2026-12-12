@@ -17,7 +17,10 @@ import {
   INITIAL_WATCH_HISTORY,
 } from './data/librarySeed';
 import {
+  EpisodeItem,
+  isModernTmdbSupportedItem,
   MediaItem,
+  mergeTmdbUpdatesIntoCatalog,
   ParsedImportedFile,
   StreamSource,
   TorrentInfo,
@@ -26,9 +29,10 @@ import {
 import { computeDawnProgress } from './utils/scrollMath';
 
 const STORAGE_KEYS = {
-  catalog: 'vespera_catalog_v3',
-  history: 'vespera_history_v1',
+  catalog: 'vespera_catalog_v5',
+  history: 'vespera_history_v2',
   prefs: 'vespera_prefs_v1',
+  tmdbSyncAt: 'vespera_tmdb_sync_at_v2',
 };
 
 const ART_PALETTES = [
@@ -51,22 +55,26 @@ function mergeCatalogWithSeed(savedItems: MediaItem[]): MediaItem[] {
 
   for (const item of savedItems) {
     const seedMatch = byId.get(item.id);
-    seen.add(item.id);
-    merged.push({
+    const candidate: MediaItem = {
       ...seedMatch,
       ...item,
       posterUrl: item.posterUrl || seedMatch?.posterUrl,
+      backdropImage: item.backdropImage || seedMatch?.backdropImage,
+      trailerKey: item.trailerKey ?? seedMatch?.trailerKey,
       streamSources: item.streamSources?.length
         ? item.streamSources
         : seedMatch?.streamSources,
       torrentInfo: item.torrentInfo ?? seedMatch?.torrentInfo,
       fileUrl: undefined,
       episodes: item.episodes?.map((e) => ({ ...e, fileUrl: undefined })),
-    });
+    };
+    if (!isModernTmdbSupportedItem(candidate)) continue;
+    seen.add(candidate.id);
+    merged.push(candidate);
   }
 
   for (const seed of INITIAL_MEDIA_CATALOG) {
-    if (!seen.has(seed.id)) {
+    if (!seen.has(seed.id) && isModernTmdbSupportedItem(seed)) {
       merged.unshift(seed);
     }
   }
@@ -87,12 +95,11 @@ export default function App() {
 
   const [catalog, setCatalog] = useState<MediaItem[]>(() => {
     try {
-      const saved =
-        localStorage.getItem(STORAGE_KEYS.catalog) ||
-        localStorage.getItem('vespera_catalog_v1');
+      const saved = localStorage.getItem(STORAGE_KEYS.catalog);
       if (saved) {
         const parsed = JSON.parse(saved) as MediaItem[];
-        return mergeCatalogWithSeed(parsed);
+        const merged = mergeCatalogWithSeed(parsed);
+        if (merged.length > 0) return merged;
       }
     } catch {
       // Ignore storage errors
@@ -128,7 +135,16 @@ export default function App() {
 
   const [navSolid, setNavSolid] = useState(false);
   const [fetchingPosters, setFetchingPosters] = useState(false);
+  const [syncingTmdb, setSyncingTmdb] = useState(false);
+  const [lastTmdbSyncAt, setLastTmdbSyncAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.tmdbSyncAt);
+    } catch {
+      return null;
+    }
+  });
   const attemptedPosterIdsRef = useRef<Set<string>>(new Set());
+  const initialTmdbSyncRef = useRef(false);
 
   // Persist catalog, history, and prefs to localStorage
   useEffect(() => {
@@ -164,7 +180,9 @@ export default function App() {
     async (itemsToFetch: MediaItem[], force = false) => {
       const targets = itemsToFetch.filter(
         (item) =>
-          (!item.posterUrl || force) &&
+          (!item.posterUrl ||
+            (item.posterUrl.includes('archive.org/services/img') && !item.tmdbId) ||
+            force) &&
           (force || !attemptedPosterIdsRef.current.has(item.id))
       );
       if (targets.length === 0) return;
@@ -182,7 +200,14 @@ export default function App() {
             if (!res.ok) continue;
             const meta = (await res.json()) as {
               posterUrl?: string | null;
+              backdropUrl?: string;
+              tmdbId?: number;
               synopsis?: string;
+              genres?: string[];
+              rating?: number;
+              directorOrCreator?: string;
+              trailerKey?: string;
+              source?: string;
             };
             if (meta.posterUrl) {
               setCatalog((prev) =>
@@ -191,6 +216,22 @@ export default function App() {
                     ? {
                         ...m,
                         posterUrl: meta.posterUrl ?? m.posterUrl,
+                        backdropImage: meta.backdropUrl ?? m.backdropImage,
+                        tmdbId: meta.tmdbId ?? m.tmdbId,
+                        trailerKey: meta.trailerKey ?? m.trailerKey,
+                        genres:
+                          meta.genres && meta.genres.length > 0 && meta.source === 'tmdb'
+                            ? meta.genres
+                            : m.genres,
+                        rating:
+                          meta.rating && meta.source === 'tmdb'
+                            ? meta.rating
+                            : m.rating,
+                        directorOrCreator:
+                          m.directorOrCreator === 'Local library' &&
+                          meta.directorOrCreator
+                            ? meta.directorOrCreator
+                            : m.directorOrCreator,
                         synopsis:
                           m.synopsis.startsWith('Imported locally') && meta.synopsis
                             ? meta.synopsis
@@ -211,11 +252,51 @@ export default function App() {
     []
   );
 
-  // Auto-fetch missing posters for library titles on startup & additions
+  const syncTmdbCatalog = useCallback(async (force = false) => {
+    setSyncingTmdb(true);
+    try {
+      const res = await fetch(
+        `/api/tmdb/updates?category=all${force ? '&force=1' : ''}`
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        items?: MediaItem[];
+        updatedAt?: string;
+      };
+      if (data.items && data.items.length > 0) {
+        setCatalog((prev) => mergeTmdbUpdatesIntoCatalog(prev, data.items!));
+        const stamp = data.updatedAt || new Date().toISOString();
+        setLastTmdbSyncAt(stamp);
+        try {
+          localStorage.setItem(STORAGE_KEYS.tmdbSyncAt, stamp);
+        } catch {
+          // Ignore storage error
+        }
+      }
+    } catch {
+      // Ignore temporary network failures cleanly
+    } finally {
+      setSyncingTmdb(false);
+    }
+  }, []);
+
+  // Auto-fetch missing/TMDB posters and automatically sync latest TMDB movies & TV series
   useEffect(() => {
     if (mode !== 'app') return;
     fetchMissingPosters(catalog);
   }, [catalog, fetchMissingPosters, mode]);
+
+  useEffect(() => {
+    if (mode !== 'app') return;
+    if (!initialTmdbSyncRef.current) {
+      initialTmdbSyncRef.current = true;
+      syncTmdbCatalog(false);
+    }
+    const intervalId = window.setInterval(() => {
+      syncTmdbCatalog(true);
+    }, 15 * 60 * 1000);
+    return () => window.clearInterval(intervalId);
+  }, [mode, syncTmdbCatalog]);
 
   useEffect(() => {
     if (mode === 'app') return;
@@ -327,29 +408,52 @@ export default function App() {
     );
   };
 
-  const handleAttachMetadata = (
-    mediaId: string,
-    patch: {
-      posterUrl?: string;
-      streamSources?: StreamSource[];
-      torrentInfo?: TorrentInfo;
-      archiveIdentifier?: string;
-    }
-  ) => {
-    setCatalog((prev) =>
-      prev.map((item) =>
-        item.id === mediaId
-          ? {
-              ...item,
-              posterUrl: patch.posterUrl ?? item.posterUrl,
-              streamSources: patch.streamSources ?? item.streamSources,
-              torrentInfo: patch.torrentInfo ?? item.torrentInfo,
-              archiveIdentifier: patch.archiveIdentifier ?? item.archiveIdentifier,
-            }
-          : item
-      )
-    );
-  };
+  const handleAttachMetadata = useCallback(
+    (
+      mediaId: string,
+      patch: {
+        posterUrl?: string;
+        backdropImage?: string;
+        streamSources?: StreamSource[];
+        torrentInfo?: TorrentInfo;
+        archiveIdentifier?: string;
+        tmdbId?: number;
+        trailerKey?: string;
+        directorOrCreator?: string;
+        durationSeconds?: number;
+        episodes?: EpisodeItem[];
+        genres?: string[];
+        rating?: number;
+        synopsis?: string;
+      }
+    ) => {
+      setCatalog((prev) =>
+        prev.map((item) =>
+          item.id === mediaId
+            ? {
+                ...item,
+                posterUrl: patch.posterUrl ?? item.posterUrl,
+                backdropImage: patch.backdropImage ?? item.backdropImage,
+                streamSources: patch.streamSources ?? item.streamSources,
+                torrentInfo: patch.torrentInfo ?? item.torrentInfo,
+                archiveIdentifier:
+                  patch.archiveIdentifier ?? item.archiveIdentifier,
+                tmdbId: patch.tmdbId ?? item.tmdbId,
+                trailerKey: patch.trailerKey ?? item.trailerKey,
+                directorOrCreator:
+                  patch.directorOrCreator ?? item.directorOrCreator,
+                durationSeconds: patch.durationSeconds ?? item.durationSeconds,
+                episodes: patch.episodes ?? item.episodes,
+                genres: patch.genres ?? item.genres,
+                rating: patch.rating ?? item.rating,
+                synopsis: patch.synopsis ?? item.synopsis,
+              }
+            : item
+        )
+      );
+    },
+    []
+  );
 
   const handleAddOnlineItem = (item: MediaItem) => {
     setCatalog((prev) => {
@@ -461,6 +565,8 @@ export default function App() {
           dualSubtitles={prefs.dualSubtitles}
           sharingEnabled={prefs.sharingEnabled}
           fetchingPosters={fetchingPosters}
+          syncingTmdb={syncingTmdb}
+          lastTmdbSyncAt={lastTmdbSyncAt}
           onToggleCouchMode={() =>
             setPrefs((p) => ({ ...p, couchMode: !p.couchMode }))
           }
@@ -474,6 +580,7 @@ export default function App() {
           onAddOnlineItem={handleAddOnlineItem}
           onAttachMetadata={handleAttachMetadata}
           onRefreshPosters={() => fetchMissingPosters(catalog, true)}
+          onSyncTmdbUpdates={() => syncTmdbCatalog(true)}
           onSaveProgress={handleSaveProgress}
           onToggleWatched={handleToggleWatched}
           onClearHistory={() => setWatchHistory([])}

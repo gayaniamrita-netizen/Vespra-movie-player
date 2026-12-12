@@ -10,20 +10,31 @@ import {
   type TvMazeShowEntry,
   type WikipediaQueryPage,
 } from '../../src/utils/metadataResolvers.ts';
+import {
+  fetchTmdbFullDetails,
+  fetchTmdbUpdatesFeed,
+  resolvePosterViaTmdb,
+  searchTmdbCatalog,
+} from '../../src/utils/tmdbService.ts';
 import { buildWebSeedTorrent } from '../../src/utils/torrentBuilder.ts';
 
 type PagesContext = {
   request: Request;
+  env?: { TMDB_API_KEY?: string };
   next: () => Promise<Response>;
 };
 
 interface PosterResult {
   posterUrl: string | null;
+  backdropUrl?: string;
+  tmdbId?: number;
   synopsis?: string;
   year?: number;
   genres?: string[];
   rating?: number;
   directorOrCreator?: string;
+  durationSeconds?: number;
+  trailerKey?: string;
   source: string;
 }
 
@@ -49,13 +60,23 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 7000): Promise<T
 async function resolvePosterMetadata(
   title: string,
   kind: 'movie' | 'series',
-  year?: number
+  year?: number,
+  tmdbApiKey = ''
 ): Promise<PosterResult> {
   const cacheKey = `${kind}:${title.toLowerCase()}:${year ?? ''}`;
   const cached = posterCache.get(cacheKey);
   if (cached) return cached;
 
   let result: PosterResult = { posterUrl: null, source: 'none' };
+
+  if (tmdbApiKey) {
+    const tmdbMatch = await resolvePosterViaTmdb(title, kind, year, tmdbApiKey);
+    if (tmdbMatch?.posterUrl) {
+      result = tmdbMatch;
+      posterCache.set(cacheKey, result);
+      return result;
+    }
+  }
 
   if (kind === 'series') {
     const data = await fetchJsonWithTimeout<TvMazeShowEntry[]>(
@@ -147,72 +168,87 @@ function errorResponse(message: string, status: number): Response {
   return json({ error: message }, status);
 }
 
-async function handleDiscoverSearch(url: URL): Promise<Response> {
+async function handleDiscoverSearch(url: URL, tmdbApiKey = ''): Promise<Response> {
   const query = (url.searchParams.get('q') ?? '').trim();
   const kindParam = url.searchParams.get('kind');
   const kind =
     kindParam === 'series' ? 'series' : kindParam === 'movie' ? 'movie' : 'all';
-  const queryExpr = query
-    ? kind === 'series'
-      ? `mediatype:movies AND format:MPEG4 AND (subject:television OR subject:series OR title:(${query})) AND (${query})`
-      : `mediatype:movies AND format:MPEG4 AND (${query})`
-    : kind === 'series'
-      ? 'mediatype:movies AND format:MPEG4 AND (title:"Sherlock Holmes" OR title:"Flash Gordon" OR title:"The Beverly Hillbillies")'
-      : 'mediatype:movies AND format:MPEG4 AND (identifier:Sintel OR identifier:Night.Of.The.Living.Dead_1080p OR identifier:his_girl_friday OR identifier:Metropolis_1927 OR identifier:ThePhantomOfTheOpera1925)';
+  const safeQ = query.replace(/"/g, '').trim();
 
-  const searchUrl = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
-    queryExpr
-  )}&fl[]=identifier,title,year,description,creator,downloads&sort[]=downloads+desc&rows=8&output=json`;
-  const searchJson = await fetchJsonWithTimeout<{
-    response?: {
-      docs?: Array<{
-        identifier: string;
-        title?: string;
-        year?: number | string;
-        description?: string | string[];
-        creator?: string | string[];
-        downloads?: number;
-      }>;
-    };
-  }>(searchUrl, 9000);
+  const archiveSearchPromise = safeQ
+    ? fetchJsonWithTimeout<{
+        response?: {
+          docs?: Array<{
+            identifier: string;
+            title?: string;
+            year?: number | string;
+            description?: string | string[];
+            creator?: string | string[];
+            downloads?: number;
+          }>;
+        };
+      }>(
+        `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
+          kind === 'series'
+            ? `mediatype:movies AND format:MPEG4 AND (subject:television OR subject:series OR title:("${safeQ}")) AND title:("${safeQ}") AND year:[2015 TO 2030]`
+            : `mediatype:movies AND format:MPEG4 AND title:("${safeQ}") AND year:[2015 TO 2030]`
+        )}&fl[]=identifier,title,year,description,creator,downloads&sort[]=downloads+desc&rows=5&output=json`,
+        7000
+      )
+    : Promise.resolve(null);
+
+  const [searchJson, tmdbItems] = await Promise.all([
+    archiveSearchPromise,
+    tmdbApiKey ? searchTmdbCatalog(query, kind, tmdbApiKey) : Promise.resolve([]),
+  ]);
+
   const docs = searchJson?.response?.docs ?? [];
-  const enriched = await Promise.all(
+  const enrichedArchive = await Promise.all(
     docs.map(async (doc) => {
+      const title = String(doc.title || doc.identifier).trim();
+      const year = Number(doc.year) || 0;
+      if (year < 2015) return null;
+
+      const posterMeta = tmdbApiKey
+        ? await resolvePosterViaTmdb(
+            title,
+            kind === 'series' ? 'series' : 'movie',
+            year,
+            tmdbApiKey
+          )
+        : null;
+      if (
+        !posterMeta?.tmdbId ||
+        !posterMeta.posterUrl ||
+        !posterMeta.trailerKey ||
+        (posterMeta.year ?? year) < 2015
+      ) {
+        return null;
+      }
+
       const meta = await fetchJsonWithTimeout<{ files?: ArchiveFileEntry[] }>(
         `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`,
-        8000
+        7000
       );
       const files = meta?.files ?? [];
       const streams = normalizeArchiveFilesToStreams(files, doc.identifier);
+      if (streams.length === 0) return null;
       const torrent = extractArchiveTorrent(files, doc.identifier);
-      const title = String(doc.title || doc.identifier).trim();
-      const year = Number(doc.year) || 2024;
-      const posterMeta = await resolvePosterMetadata(
-        title,
-        kind === 'series' ? 'series' : 'movie',
-        year
-      );
-      const rawDescription = Array.isArray(doc.description)
-        ? doc.description[0]
-        : doc.description;
 
       return {
         identifier: doc.identifier,
+        tmdbId: posterMeta.tmdbId,
         title,
-        kind: kind === 'series' ? 'series' : 'movie',
-        year,
+        kind: kind === 'series' ? ('series' as const) : ('movie' as const),
+        year: posterMeta.year ?? year,
+        rating: posterMeta.rating,
+        genres: posterMeta.genres,
         synopsis:
-          posterMeta.synopsis ||
-          (rawDescription
-            ? rawDescription.replace(/<[^>]+>/g, '').slice(0, 280)
-            : 'Open-access film stream and torrent archive.'),
-        directorOrCreator:
-          posterMeta.directorOrCreator ||
-          (Array.isArray(doc.creator) ? doc.creator[0] : doc.creator) ||
-          'Public Domain Archive',
-        posterUrl:
-          posterMeta.posterUrl ||
-          `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`,
+          posterMeta.synopsis || 'Modern TMDB-verified stream and torrent archive.',
+        directorOrCreator: posterMeta.directorOrCreator || 'TMDB Cinema',
+        posterUrl: posterMeta.posterUrl,
+        backdropImage: posterMeta.backdropUrl,
+        trailerKey: posterMeta.trailerKey,
         downloads: doc.downloads ?? 0,
         streamSources: streams,
         torrentInfo: torrent
@@ -226,7 +262,36 @@ async function handleDiscoverSearch(url: URL): Promise<Response> {
       };
     })
   );
-  return json({ results: enriched.filter((item) => item.streamSources.length > 0) });
+
+  const playableArchive = enrichedArchive.filter(
+    (item): item is NonNullable<typeof item> => item !== null
+  );
+  const archiveTmdbSet = new Set(
+    playableArchive.map((a) => `${a.kind}:${a.tmdbId}`)
+  );
+  const tmdbFormatted = tmdbItems
+    .filter((t) => !archiveTmdbSet.has(`${t.kind}:${t.tmdbId}`))
+    .map((t) => ({
+      identifier: t.id,
+      tmdbId: t.tmdbId,
+      title: t.title,
+      kind: t.kind,
+      year: t.year,
+      rating: t.rating,
+      genres: t.genres,
+      synopsis: t.synopsis,
+      directorOrCreator: t.directorOrCreator,
+      posterUrl: t.posterUrl,
+      backdropImage: t.backdropImage,
+      trailerKey: t.trailerKey,
+      downloads: 0,
+      streamSources: [],
+      torrentInfo: undefined,
+    }));
+
+  return json({
+    results: [...playableArchive, ...tmdbFormatted],
+  });
 }
 
 async function handleArchiveTorrent(url: URL): Promise<Response> {
@@ -388,24 +453,47 @@ async function handleStream(request: Request, url: URL): Promise<Response> {
   }
 }
 
-async function handleMetadataPoster(url: URL): Promise<Response> {
+async function handleMetadataPoster(url: URL, tmdbApiKey = ''): Promise<Response> {
   const title = (url.searchParams.get('title') ?? '').trim();
   const kind = url.searchParams.get('kind') === 'series' ? 'series' : 'movie';
   const yearValue = Number(url.searchParams.get('year'));
   const year = Number.isFinite(yearValue) && yearValue > 1880 ? yearValue : undefined;
   if (!title) return errorResponse('Missing title parameter', 400);
-  return json(await resolvePosterMetadata(title, kind, year));
+  return json(await resolvePosterMetadata(title, kind, year, tmdbApiKey));
 }
 
-export async function onRequest({ request, next }: PagesContext): Promise<Response> {
+export async function onRequest({ request, env, next }: PagesContext): Promise<Response> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/api/')) return next();
+  const tmdbApiKey = (env?.TMDB_API_KEY ?? '').trim();
 
   if (url.pathname === '/api/metadata/poster' && request.method === 'GET') {
-    return handleMetadataPoster(url);
+    return handleMetadataPoster(url, tmdbApiKey);
+  }
+  if (url.pathname === '/api/tmdb/updates' && request.method === 'GET') {
+    if (!tmdbApiKey) return errorResponse('TMDB API key not configured', 503);
+    const categoryParam = url.searchParams.get('category');
+    const category =
+      categoryParam === 'movie'
+        ? 'movie'
+        : categoryParam === 'series'
+        ? 'series'
+        : 'all';
+    return json(await fetchTmdbUpdatesFeed(tmdbApiKey, category));
+  }
+  if (url.pathname === '/api/tmdb/details' && request.method === 'GET') {
+    if (!tmdbApiKey) return errorResponse('TMDB API key not configured', 503);
+    const tmdbId = Number(url.searchParams.get('id'));
+    const kind = url.searchParams.get('kind') === 'series' ? 'series' : 'movie';
+    if (!Number.isFinite(tmdbId) || tmdbId <= 0) {
+      return errorResponse('Invalid TMDB id', 400);
+    }
+    const details = await fetchTmdbFullDetails(tmdbId, kind, tmdbApiKey);
+    if (!details) return errorResponse('TMDB title not found', 404);
+    return json(details);
   }
   if (url.pathname === '/api/discover/search' && request.method === 'GET') {
-    return handleDiscoverSearch(url);
+    return handleDiscoverSearch(url, tmdbApiKey);
   }
   if (url.pathname === '/api/torrents/archive-file' && request.method === 'GET') {
     return handleArchiveTorrent(url);
