@@ -17,6 +17,10 @@ import {
   searchTmdbCatalog,
 } from '../../src/utils/tmdbService.ts';
 import { buildWebSeedTorrent } from '../../src/utils/torrentBuilder.ts';
+import {
+  parseMagnetUri,
+  unwrapStreamTargetUrl,
+} from '../../src/utils/magnetEngine.ts';
 
 type PagesContext = {
   request: Request;
@@ -277,6 +281,8 @@ async function handleDiscoverSearch(url: URL, tmdbApiKey = ''): Promise<Response
       title: t.title,
       kind: t.kind,
       year: t.year,
+      releaseDate: t.releaseDate,
+      isUpcoming: t.isUpcoming,
       rating: t.rating,
       genres: t.genres,
       synopsis: t.synopsis,
@@ -380,6 +386,80 @@ async function handleTorrentGenerate(request: Request, url: URL): Promise<Respon
   });
 }
 
+async function handleMagnetResolve(request: Request): Promise<Response> {
+  let body: { magnetUri?: string };
+  try {
+    body = (await request.json()) as { magnetUri?: string };
+  } catch {
+    return errorResponse('Invalid JSON body', 400);
+  }
+  const magnetUri = String(body?.magnetUri ?? '').trim();
+  const parsed = parseMagnetUri(magnetUri);
+  if (!parsed) {
+    return errorResponse('Invalid magnet:?xt=urn:btih:... URI', 400);
+  }
+
+  for (const seed of parsed.webSeeds) {
+    const candidate = unwrapStreamTargetUrl(seed);
+    if (isAllowedRemoteMediaUrl(candidate)) {
+      return json({
+        valid: true,
+        mode: 'webseed',
+        infoHash: parsed.infoHash,
+        displayName: parsed.displayName,
+        trackers: parsed.trackers,
+        streamUrl: candidate,
+      });
+    }
+  }
+
+  const cleanName = parsed.displayName
+    .replace(/\.(mp4|mkv|avi|webm)$/i, '')
+    .replace(/[._-]+/g, ' ')
+    .replace(/\b(2160p|1080p|720p|4k|dolby|atmos|x265|x264|hevc)\b/gi, '')
+    .trim();
+
+  if (cleanName) {
+    const archiveSearch = await fetchJsonWithTimeout<{
+      response?: { docs?: Array<{ identifier: string }> };
+    }>(
+      `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
+        `mediatype:movies AND format:MPEG4 AND title:("${cleanName.replace(/"/g, '')}")`
+      )}&fl[]=identifier&sort[]=downloads+desc&rows=2&output=json`,
+      6000
+    );
+    const firstId = archiveSearch?.response?.docs?.[0]?.identifier;
+    if (firstId) {
+      const meta = await fetchJsonWithTimeout<{ files?: ArchiveFileEntry[] }>(
+        `https://archive.org/metadata/${encodeURIComponent(firstId)}`,
+        6000
+      );
+      const streams = normalizeArchiveFilesToStreams(meta?.files ?? [], firstId);
+      if (streams.length > 0) {
+        return json({
+          valid: true,
+          mode: 'archive-match',
+          infoHash: parsed.infoHash,
+          displayName: parsed.displayName,
+          trackers: parsed.trackers,
+          streamUrl: streams[0].url,
+          streamSources: streams,
+        });
+      }
+    }
+  }
+
+  return json({
+    valid: true,
+    mode: 'p2p-only',
+    infoHash: parsed.infoHash,
+    displayName: parsed.displayName,
+    trackers: parsed.trackers,
+    message:
+      'This magnet uses peer-to-peer trackers without an HTTP WebSeed. Click "Open in Torrent Client" or stream an indexed resolution above.',
+  });
+}
+
 async function handleProbe(url: URL): Promise<Response> {
   const remoteUrl = url.searchParams.get('url') ?? '';
   if (!isAllowedRemoteMediaUrl(remoteUrl)) {
@@ -478,8 +558,31 @@ export async function onRequest({ request, env, next }: PagesContext): Promise<R
         ? 'movie'
         : categoryParam === 'series'
         ? 'series'
+        : categoryParam === 'upcoming'
+        ? 'upcoming'
         : 'all';
-    return json(await fetchTmdbUpdatesFeed(tmdbApiKey, category));
+    const pageRaw = Number(url.searchParams.get('page'));
+    const page =
+      Number.isFinite(pageRaw) && pageRaw >= 1
+        ? Math.min(20, Math.floor(pageRaw))
+        : 1;
+    return json(await fetchTmdbUpdatesFeed(tmdbApiKey, category, page));
+  }
+  if (url.pathname === '/api/tmdb/search' && request.method === 'GET') {
+    if (!tmdbApiKey) {
+      return errorResponse('TMDB API key not configured', 503);
+    }
+    const q = (url.searchParams.get('q') ?? '').trim();
+    const rawKind = url.searchParams.get('kind');
+    const kind =
+      rawKind === 'movie' ? 'movie' : rawKind === 'series' ? 'series' : 'all';
+    const pageRaw = Number(url.searchParams.get('page'));
+    const page =
+      Number.isFinite(pageRaw) && pageRaw >= 1
+        ? Math.min(10, Math.floor(pageRaw))
+        : 1;
+    const results = await searchTmdbCatalog(q, kind, tmdbApiKey, page);
+    return json({ results, page });
   }
   if (url.pathname === '/api/tmdb/details' && request.method === 'GET') {
     if (!tmdbApiKey) return errorResponse('TMDB API key not configured', 503);
@@ -503,6 +606,9 @@ export async function onRequest({ request, env, next }: PagesContext): Promise<R
     (request.method === 'GET' || request.method === 'POST')
   ) {
     return handleTorrentGenerate(request, url);
+  }
+  if (url.pathname === '/api/torrents/magnet-resolve' && request.method === 'POST') {
+    return handleMagnetResolve(request);
   }
   if (url.pathname === '/api/download/probe' && request.method === 'GET') {
     return handleProbe(url);

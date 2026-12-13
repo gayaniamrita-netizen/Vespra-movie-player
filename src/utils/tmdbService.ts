@@ -421,11 +421,11 @@ export async function searchTmdbCatalog(
         : kind;
     const item = normalizeTmdbListEntry(raw, resolvedKind, 'trending', nowIso, todayStr);
     if (item) candidates.push(item);
-    if (candidates.length >= 20) break;
+    if (candidates.length >= 12) break;
   }
 
-  const verified = await attachVerifiedTmdbTrailers(candidates, apiKey, 20);
-  return verified.slice(0, 16);
+  const verified = await attachVerifiedTmdbTrailers(candidates, apiKey, 12);
+  return verified.slice(0, 12);
 }
 
 export async function fetchTmdbFullDetails(

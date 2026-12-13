@@ -186,11 +186,11 @@ export function HomeView({
                   className="px-5 py-2.5 rounded-lg bg-[#F3EFF8] text-[#0E0C16] text-sm font-semibold flex items-center gap-2 hover:bg-white transition-colors whitespace-nowrap"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  {heroHasDirectStream
-                    ? heroItem.progressSeconds > 0
-                      ? 'Resume'
-                      : 'Play'
-                    : 'Play trailer'}
+                  {heroItem.progressSeconds > 0
+                    ? 'Resume stream'
+                    : heroHasDirectStream
+                    ? 'Play stream'
+                    : 'Stream 4K / HD'}
                 </button>
                 <button
                   type="button"

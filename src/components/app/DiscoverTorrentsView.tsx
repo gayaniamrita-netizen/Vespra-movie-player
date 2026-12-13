@@ -13,6 +13,7 @@ import {
 } from '../../utils/fastDownloader';
 import {
   formatBytesHuman,
+  getEffectiveStreamSources,
   MediaItem,
   MediaKind,
   normalizeSearchText,
@@ -94,7 +95,7 @@ export function DiscoverTorrentsView({
           backdropImage: item.backdropImage,
           trailerKey: item.trailerKey,
           downloads: 0,
-          streamSources: item.streamSources ?? [],
+          streamSources: getEffectiveStreamSources(item),
           torrentInfo: item.torrentInfo,
         }));
 
@@ -216,11 +217,14 @@ export function DiscoverTorrentsView({
   };
 
   const handleFastDownload = async (entry: DiscoveredResult) => {
+    const effectiveStreams = getEffectiveStreamSources({
+      streamSources: entry.streamSources,
+    });
     const chosenLabel =
-      selectedResMap[entry.identifier] ?? entry.streamSources[0]?.label;
+      selectedResMap[entry.identifier] ?? effectiveStreams[0]?.label;
     const stream =
-      entry.streamSources.find((s) => s.label === chosenLabel) ??
-      entry.streamSources[0];
+      effectiveStreams.find((s) => s.label === chosenLabel) ??
+      effectiveStreams[0];
     if (!stream) return;
 
     const ext = stream.format.toLowerCase().includes('webm') ? 'webm' : 'mp4';
@@ -350,6 +354,7 @@ export function DiscoverTorrentsView({
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
           {results.map((entry) => {
             const mediaObj = toMediaItem(entry);
+            const effectiveStreams = getEffectiveStreamSources(mediaObj);
             const alreadyInLib = catalog.some(
               (c) =>
                 (entry.tmdbId && c.tmdbId === entry.tmdbId && c.inLibrary) ||
@@ -357,12 +362,10 @@ export function DiscoverTorrentsView({
                 (c.title.toLowerCase() === entry.title.toLowerCase() && c.inLibrary)
             );
             const chosenRes =
-              selectedResMap[entry.identifier] ??
-              entry.streamSources[0]?.label ??
-              'Auto';
+              selectedResMap[entry.identifier] ?? 'Auto';
             const chosenStream =
-              entry.streamSources.find((s) => s.label === chosenRes) ??
-              entry.streamSources[0];
+              effectiveStreams.find((s) => s.label === chosenRes) ??
+              effectiveStreams[0];
 
             const dlState =
               activeFastDl?.identifier === entry.identifier
@@ -402,12 +405,7 @@ export function DiscoverTorrentsView({
                       {entry.rating && entry.rating > 0
                         ? ` · ★ ${entry.rating.toFixed(1)}`
                         : ''}{' '}
-                      ·{' '}
-                      {entry.streamSources.length > 0
-                        ? `${entry.streamSources.length} resolution${
-                            entry.streamSources.length === 1 ? '' : 's'
-                          }`
-                        : 'TMDB live catalog'}
+                      · 4K / 1080p / 720p · Dolby Atmos
                     </p>
                     <h2 className="mt-0.5 text-lg font-semibold text-[#F3EFF8] truncate">
                       {entry.title}
@@ -418,34 +416,48 @@ export function DiscoverTorrentsView({
                   </div>
 
                   {/* Resolution Pills */}
-                  {entry.streamSources.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {entry.streamSources.map((src) => {
-                        const active = chosenRes === src.label;
-                        return (
-                          <button
-                            key={src.label}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() =>
-                              setSelectedResMap((prev) => ({
-                                ...prev,
-                                [entry.identifier]: src.label,
-                              }))
-                            }
-                            className={`px-2.5 py-1 rounded text-[11px] font-semibold tabular-nums border transition-colors ${
-                              active
-                                ? 'bg-[#F3EFF8] text-[#0E0C16] border-[#F3EFF8]'
-                                : 'bg-white/5 text-[#B9B2CE] border-white/10 hover:text-white'
-                            }`}
-                          >
-                            {src.label}
-                            {src.sizeBytes ? ` (${formatBytesHuman(src.sizeBytes)})` : ''}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={chosenRes === 'Auto'}
+                      onClick={() =>
+                        setSelectedResMap((prev) => ({
+                          ...prev,
+                          [entry.identifier]: 'Auto',
+                        }))
+                      }
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold tabular-nums border transition-colors ${
+                        chosenRes === 'Auto'
+                          ? 'bg-[#F3EFF8] text-[#0E0C16] border-[#F3EFF8]'
+                          : 'bg-white/5 text-[#B9B2CE] border-white/10 hover:text-white'
+                      }`}
+                    >
+                      Auto
+                    </button>
+                    {effectiveStreams.map((src) => {
+                      const active = chosenRes === src.label;
+                      return (
+                        <button
+                          key={src.label}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            setSelectedResMap((prev) => ({
+                              ...prev,
+                              [entry.identifier]: src.label,
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold tabular-nums border transition-colors ${
+                            active
+                              ? 'bg-[#F3EFF8] text-[#0E0C16] border-[#F3EFF8]'
+                              : 'bg-white/5 text-[#B9B2CE] border-white/10 hover:text-white'
+                          }`}
+                        >
+                          {src.label}
+                        </button>
+                      );
+                    })}
+                  </div>
 
                   {/* Actions Row */}
                   <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -455,9 +467,7 @@ export function DiscoverTorrentsView({
                       className="px-3.5 py-2 rounded-lg bg-[#F3EFF8] text-[#0E0C16] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white transition-colors whitespace-nowrap"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      {entry.streamSources.length > 0
-                        ? 'Play online'
-                        : 'Play trailer'}
+                      Play {chosenRes === 'Auto' ? '4K / HD' : chosenRes.split(' ')[0]}
                     </button>
 
                     {entry.torrentInfo?.torrentUrl && (

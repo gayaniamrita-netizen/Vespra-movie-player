@@ -60,10 +60,11 @@ export interface GeneratedTorrentResult {
 }
 
 const DEFAULT_TRACKERS = [
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.btorrent.xyz',
   'udp://tracker.opentrackr.org:1337/announce',
   'https://tracker.tamersunion.org:443/announce',
   'udp://open.stealth.si:80/announce',
-  'udp://tracker.torrent.eu.org:451/announce',
 ];
 
 export function buildWebSeedTorrent(input: WebSeedTorrentInput): GeneratedTorrentResult {

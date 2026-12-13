@@ -9,10 +9,17 @@ import {
   computeWatchStats,
   filterAndSortMedia,
   formatMinutesHuman,
+  getEffectiveStreamSources,
   MediaItem,
   parseImportedMediaFilename,
+  selectStreamByResolution,
   WatchSession,
 } from './libraryEngine';
+import {
+  getAtmosProfileConfig,
+  isAtmosActive,
+  nextAtmosMode,
+} from './atmosAudio';
 
 test('parseSrtTimestamp converts SRT and VTT timestamps into seconds', () => {
   assert.equal(parseSrtTimestamp('00:01:05,500'), 65.5);
@@ -157,3 +164,34 @@ test('computeWatchStats aggregates today, week, month, and 30-day series', () =>
   assert.equal(stats.dailySeries.length, 30);
   assert.equal(formatMinutesHuman(124), '2h 4m');
 });
+
+test('getEffectiveStreamSources and selectStreamByResolution resolve 4K, 1080p, 720p, and Auto', () => {
+  const streams = getEffectiveStreamSources({ streamSources: undefined });
+  assert.equal(streams.length, 3);
+  assert.equal(selectStreamByResolution(streams, 'Auto')?.resolutionHeight, 1080);
+  assert.equal(selectStreamByResolution(streams, '2160p 4K')?.resolutionHeight, 2160);
+  assert.equal(selectStreamByResolution(streams, '4K')?.resolutionHeight, 2160);
+  assert.equal(selectStreamByResolution(streams, '1080p')?.resolutionHeight, 1080);
+  assert.equal(selectStreamByResolution(streams, '720p HD')?.resolutionHeight, 720);
+  assert.equal(selectStreamByResolution(streams, '720p')?.resolutionHeight, 720);
+});
+
+test('Dolby Atmos profiles and cycling configure spatial EQ and dynamics compressor cleanly', () => {
+  const cinema = getAtmosProfileConfig('cinema');
+  assert.equal(isAtmosActive('cinema'), true);
+  assert.ok(cinema.lowShelfGainDb > 0 && cinema.airGainDb > 0);
+  assert.ok(cinema.spatialWidth > 0);
+
+  const night = getAtmosProfileConfig('night');
+  assert.equal(isAtmosActive('night'), true);
+  assert.ok(night.compressorRatio > cinema.compressorRatio);
+
+  const stereo = getAtmosProfileConfig('off');
+  assert.equal(isAtmosActive('off'), false);
+  assert.equal(stereo.spatialWidth, 0);
+
+  assert.equal(nextAtmosMode('cinema'), 'night');
+  assert.equal(nextAtmosMode('night'), 'off');
+  assert.equal(nextAtmosMode('off'), 'cinema');
+});
+

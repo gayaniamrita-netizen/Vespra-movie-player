@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Film, Play } from 'lucide-react';
+import { ArrowLeft, AudioLines, CheckCircle2, Film, Play } from 'lucide-react';
 import {
   EpisodeItem,
   MediaItem,
+  STANDARD_STREAM_RESOLUTIONS,
   StreamSource,
   TorrentInfo,
 } from '../../utils/libraryEngine';
@@ -46,6 +47,7 @@ export function ShowDetailView({
 }: ShowDetailViewProps) {
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [showTrailer, setShowTrailer] = useState(false);
+  const [selectedResolution, setSelectedResolution] = useState<string>('Auto');
 
   useEffect(() => {
     setShowTrailer(false);
@@ -157,21 +159,25 @@ export function ShowDetailView({
             <p className="mt-3 text-sm text-[#B9B2CE] leading-relaxed">
               {show.synopsis}
             </p>
-            <p className="mt-2 text-xs text-[#B9B2CE]/80">
-              Created by {show.directorOrCreator} · {show.genres.join(' · ')}
+            <p className="mt-2 text-xs text-[#B9B2CE]/80 inline-flex flex-wrap items-center gap-1.5">
+              <span>Created by {show.directorOrCreator} · {show.genres.join(' · ')}</span>
+              <span className="inline-flex items-center gap-1 text-[#FFD592]">
+                · <AudioLines className="w-3.5 h-3.5 text-[#FF9A5C]" /> Dolby Atmos
+              </span>
             </p>
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
               {nextToPlay && (
                 <button
                   type="button"
-                  onClick={() => onPlayEpisode(show, nextToPlay)}
+                  onClick={() => onPlayEpisode(show, nextToPlay, selectedResolution)}
                   className="px-5 py-2.5 rounded-lg bg-[#F3EFF8] text-[#0E0C16] text-sm font-semibold inline-flex items-center gap-2 hover:bg-white transition-colors"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   {nextToPlay.progressSeconds > 0
                     ? `Resume S${nextToPlay.season} E${nextToPlay.episode}`
-                    : `Play S${nextToPlay.season} E${nextToPlay.episode}`}
+                    : `Play S${nextToPlay.season} E${nextToPlay.episode}`}{' '}
+                  ({selectedResolution === 'Auto' ? 'Auto' : selectedResolution.split(' ')[0]})
                 </button>
               )}
               {show.trailerKey && (
@@ -219,26 +225,64 @@ export function ShowDetailView({
         </div>
       )}
 
-      {/* Season Tabs */}
-      {seasons.length > 0 && (
-        <div className="flex items-center gap-2 border-b border-white/10 pb-3 overflow-x-auto">
-          {seasons.map((seasonNum) => (
-            <button
-              key={seasonNum}
-              type="button"
-              aria-pressed={selectedSeason === seasonNum}
-              onClick={() => setSelectedSeason(seasonNum)}
-              className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors tabular-nums whitespace-nowrap ${
-                selectedSeason === seasonNum
-                  ? 'bg-[#F3EFF8] text-[#0E0C16]'
-                  : 'text-[#B9B2CE] hover:text-[#F3EFF8] hover:bg-white/5'
-              }`}
-            >
-              Season {seasonNum}
-            </button>
-          ))}
+      {/* Season Tabs & Episode Stream Quality Picker */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+        {seasons.length > 0 ? (
+          <div className="flex items-center gap-2 overflow-x-auto">
+            {seasons.map((seasonNum) => (
+              <button
+                key={seasonNum}
+                type="button"
+                aria-pressed={selectedSeason === seasonNum}
+                onClick={() => setSelectedSeason(seasonNum)}
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors tabular-nums whitespace-nowrap ${
+                  selectedSeason === seasonNum
+                    ? 'bg-[#F3EFF8] text-[#0E0C16]'
+                    : 'text-[#B9B2CE] hover:text-[#F3EFF8] hover:bg-white/5'
+                }`}
+              >
+                Season {seasonNum}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div />
+        )}
+
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="Episode stream resolution"
+        >
+          <span className="text-xs font-medium text-[#B9B2CE] mr-1">
+            Quality:
+          </span>
+          {STANDARD_STREAM_RESOLUTIONS.map((resLabel) => {
+            const active = selectedResolution === resLabel;
+            const shortLabel =
+              resLabel === 'Auto'
+                ? 'Auto'
+                : resLabel === '2160p 4K'
+                ? '4K'
+                : resLabel.split(' ')[0];
+            return (
+              <button
+                key={resLabel}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSelectedResolution(resLabel)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#FFD592] text-[#0E0C16] border-[#FFD592]'
+                    : 'bg-white/5 text-[#B9B2CE] border-white/10 hover:text-white'
+                }`}
+              >
+                {shortLabel}
+              </button>
+            );
+          })}
         </div>
-      )}
+      </div>
 
       {loadingEpisodes && episodes.length === 0 && (
         <p className="text-sm text-[#B9B2CE]">Loading TMDB seasons and episodes...</p>
@@ -253,7 +297,7 @@ export function ShowDetailView({
             <button
               key={ep.id}
               type="button"
-              onClick={() => onPlayEpisode(show, ep)}
+              onClick={() => onPlayEpisode(show, ep, selectedResolution)}
               className="group text-left rounded-xl border border-white/10 bg-[#1C1929]/55 p-3 hover:border-[#FFD592]/45 transition-colors flex flex-col gap-3"
             >
               <PosterArt

@@ -5,7 +5,6 @@ import {
   Download,
   FileDown,
   Magnet,
-  Play,
   Search,
   X,
   Zap,
@@ -16,6 +15,7 @@ import {
 } from '../../utils/fastDownloader';
 import {
   formatBytesHuman,
+  getEffectiveStreamSources,
   MediaItem,
   StreamSource,
   TorrentInfo,
@@ -40,7 +40,7 @@ export function TorrentAndDownloadSection({
   onPlayResolution,
   onAttachMetadata,
 }: TorrentAndDownloadSectionProps) {
-  const streams = media.streamSources ?? [];
+  const streams = getEffectiveStreamSources(media);
   const [selectedStreamIdx, setSelectedStreamIdx] = useState(0);
   const [threads, setThreads] = useState<number>(6);
   const [dlProgress, setDlProgress] = useState<FastDownloadProgress | null>(null);
@@ -269,8 +269,8 @@ export function TorrentAndDownloadSection({
                     onClick={() => onPlayResolution(media, selectedStream.label)}
                     className="px-4 py-2 rounded-lg bg-[#FF9A5C] text-[#0E0C16] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#FFD592] transition-colors whitespace-nowrap"
                   >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    Play {selectedStream.label}
+                    <Magnet className="w-3.5 h-3.5" />
+                    Stream / Magnet ({selectedStream.label.split(' ')[0]})
                   </button>
                 )}
 
@@ -284,7 +284,7 @@ export function TorrentAndDownloadSection({
                   className="px-4 py-2 rounded-lg bg-[#F3EFF8] text-[#0E0C16] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white disabled:opacity-50 transition-colors whitespace-nowrap"
                 >
                   <Zap className="w-3.5 h-3.5" />
-                  Fast download ({threads}x streams)
+                  Download via Magnet ({threads}x)
                 </button>
 
                 <a

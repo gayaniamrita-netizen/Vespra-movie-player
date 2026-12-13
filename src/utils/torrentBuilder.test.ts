@@ -8,6 +8,12 @@ import {
   pickBestItunesMovie,
   pickBestTvmazeShow,
 } from './metadataResolvers';
+import {
+  buildReleaseTorrentFilename,
+  formatShortHash,
+  parseMagnetUri,
+  unwrapStreamTargetUrl,
+} from './magnetEngine';
 
 test('bencode encodes integers, strings, lists, and sorted dictionaries per BEP-3', () => {
   assert.equal(bencode(42).toString('utf8'), 'i42e');
@@ -152,4 +158,40 @@ test('titlesMatchClosely rejects unrelated titles and accepts exact film matches
     'The Long Tide'
   );
   assert.equal(wiki, null);
+});
+
+test('parseMagnetUri extracts 40-char/32-char infoHash, dn, tr, ws WebSeeds, and xl length', () => {
+  const magnet =
+    'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&dn=Tears.Of.Steel.2160p&tr=wss%3A%2F%2Ftracker.openwebtorrent.com&ws=https%3A%2F%2Farchive.org%2Fdownload%2FTearsOfSteel%2FTearsOfSteel_800p.mp4&xl=247000000';
+  const parsed = parseMagnetUri(magnet);
+  assert.ok(parsed);
+  assert.equal(parsed.infoHash, '0123456789abcdef0123456789abcdef01234567');
+  assert.equal(parsed.displayName, 'Tears.Of.Steel.2160p');
+  assert.deepEqual(parsed.trackers, ['wss://tracker.openwebtorrent.com']);
+  assert.deepEqual(parsed.webSeeds, [
+    'https://archive.org/download/TearsOfSteel/TearsOfSteel_800p.mp4',
+  ]);
+  assert.equal(parsed.exactLength, 247000000);
+  assert.equal(parseMagnetUri('https://not-a-magnet.org'), null);
+  assert.equal(parseMagnetUri('magnet:?dn=NoHash'), null);
+});
+
+test('unwrapStreamTargetUrl, formatShortHash, and buildReleaseTorrentFilename behave consistently', () => {
+  assert.equal(
+    unwrapStreamTargetUrl(
+      '/api/download/stream?url=https%3A%2F%2Farchive.org%2Fdownload%2FSintel%2FSintel.mp4'
+    ),
+    'https://archive.org/download/Sintel/Sintel.mp4'
+  );
+  assert.equal(
+    formatShortHash('0123456789abcdef0123456789abcdef01234567'),
+    '012345…4567'
+  );
+  assert.equal(
+    buildReleaseTorrentFilename('Dexter: Resurrection', 2025, '2160p 4K', {
+      season: 1,
+      episode: 2,
+    }),
+    'Dexter.Resurrection.S01E02.2160p.4K.Dolby.Atmos.mp4'
+  );
 });

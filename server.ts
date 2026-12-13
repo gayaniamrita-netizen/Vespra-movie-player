@@ -24,6 +24,10 @@ import {
   searchTmdbCatalog,
 } from './src/utils/tmdbService.ts';
 import { buildWebSeedTorrent } from './src/utils/torrentBuilder.ts';
+import {
+  parseMagnetUri,
+  unwrapStreamTargetUrl,
+} from './src/utils/magnetEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -489,6 +493,78 @@ async function startServer() {
     );
     res.setHeader('Content-Length', String(generated.torrentBuffer.byteLength));
     res.send(generated.torrentBuffer);
+  });
+
+  // 4b. Resolve a BitTorrent magnet URI (BEP-19 WebSeed or title-matched archive streams)
+  app.post('/api/torrents/magnet-resolve', async (req, res) => {
+    const magnetUri = String(req.body?.magnetUri ?? '').trim();
+    const parsed = parseMagnetUri(magnetUri);
+    if (!parsed) {
+      res.status(400).json({ error: 'Invalid magnet:?xt=urn:btih:... URI' });
+      return;
+    }
+
+    for (const seed of parsed.webSeeds) {
+      const candidate = unwrapStreamTargetUrl(seed);
+      if (isAllowedRemoteMediaUrl(candidate)) {
+        res.json({
+          valid: true,
+          mode: 'webseed',
+          infoHash: parsed.infoHash,
+          displayName: parsed.displayName,
+          trackers: parsed.trackers,
+          streamUrl: candidate,
+        });
+        return;
+      }
+    }
+
+    const cleanName = parsed.displayName
+      .replace(/\.(mp4|mkv|avi|webm)$/i, '')
+      .replace(/[._-]+/g, ' ')
+      .replace(/\b(2160p|1080p|720p|4k|dolby|atmos|x265|x264|hevc)\b/gi, '')
+      .trim();
+
+    if (cleanName) {
+      const archiveSearch = await fetchJsonWithTimeout<{
+        response?: { docs?: Array<{ identifier: string }> };
+      }>(
+        `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
+          `mediatype:movies AND format:MPEG4 AND title:("${cleanName.replace(/"/g, '')}")`
+        )}&fl[]=identifier&sort[]=downloads+desc&rows=2&output=json`,
+        6000
+      );
+      const firstId = archiveSearch?.response?.docs?.[0]?.identifier;
+      if (firstId) {
+        const meta = await fetchJsonWithTimeout<{ files?: ArchiveFileEntry[] }>(
+          `https://archive.org/metadata/${encodeURIComponent(firstId)}`,
+          6000
+        );
+        const streams = normalizeArchiveFilesToStreams(meta?.files ?? [], firstId);
+        if (streams.length > 0) {
+          res.json({
+            valid: true,
+            mode: 'archive-match',
+            infoHash: parsed.infoHash,
+            displayName: parsed.displayName,
+            trackers: parsed.trackers,
+            streamUrl: streams[0].url,
+            streamSources: streams,
+          });
+          return;
+        }
+      }
+    }
+
+    res.json({
+      valid: true,
+      mode: 'p2p-only',
+      infoHash: parsed.infoHash,
+      displayName: parsed.displayName,
+      trackers: parsed.trackers,
+      message:
+        'This magnet uses peer-to-peer trackers without an HTTP WebSeed. Click "Open in Torrent Client" or stream an indexed resolution above.',
+    });
   });
 
   // 5. Probe stream metadata (totalBytes, Range capability) for Fast Parallel Downloader

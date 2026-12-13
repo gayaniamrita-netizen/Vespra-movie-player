@@ -26,6 +26,7 @@ import { MediaDetailModal } from './MediaDetailModal';
 import { PhoneCompanionView } from './PhoneCompanionView';
 import { ShowDetailView } from './ShowDetailView';
 import { StatsView } from './StatsView';
+import { StreamLaunchRequest, StreamMagnetModal } from './StreamMagnetModal';
 import { ActivePlaybackTarget, VideoPlayerModal } from './VideoPlayerModal';
 
 export type AppSection =
@@ -116,6 +117,9 @@ export function AppShell({
   const [section, setSection] = useState<AppSection>('home');
   const [selectedShowId, setSelectedShowId] = useState<string | null>(null);
   const [detailMovieId, setDetailMovieId] = useState<string | null>(null);
+  const [launchRequest, setLaunchRequest] = useState<StreamLaunchRequest | null>(
+    null
+  );
   const [playbackTarget, setPlaybackTarget] =
     useState<ActivePlaybackTarget | null>(null);
   const [importerOpen, setImporterOpen] = useState(false);
@@ -162,21 +166,17 @@ export function AppShell({
     startAtSeconds?: number,
     preferredResolution?: string
   ) => {
-    if (media.kind === 'series' && !episode) {
-      const targetEp =
-        media.episodes?.find((e) => !e.watched) ?? media.episodes?.[0];
-      if (targetEp) {
-        setPlaybackTarget({
-          media,
-          episode: targetEp,
-          startAtSeconds,
-          preferredResolution,
-        });
-        return;
-      }
-    }
-    setDetailMovieId(null);
-    setPlaybackTarget({ media, episode, startAtSeconds, preferredResolution });
+    const resolvedEpisode =
+      media.kind === 'series' && !episode
+        ? media.episodes?.find((e) => !e.watched) ?? media.episodes?.[0]
+        : episode;
+
+    setLaunchRequest({
+      media,
+      episode: resolvedEpisode,
+      startAtSeconds,
+      preferredResolution,
+    });
   };
 
   const navItems: Array<{
@@ -441,6 +441,18 @@ export function AppShell({
         />
       )}
 
+      {launchRequest && (
+        <StreamMagnetModal
+          request={launchRequest}
+          onStartPlayback={(target) => {
+            setLaunchRequest(null);
+            setDetailMovieId(null);
+            setPlaybackTarget(target);
+          }}
+          onClose={() => setLaunchRequest(null)}
+        />
+      )}
+
       {playbackTarget && (
         <VideoPlayerModal
           target={playbackTarget}
@@ -452,6 +464,8 @@ export function AppShell({
               media: playbackTarget.media,
               episode: nextEp,
               startAtSeconds: 0,
+              preferredResolution: playbackTarget.preferredResolution,
+              streamMode: playbackTarget.streamMode,
             })
           }
           onClose={() => setPlaybackTarget(null)}

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Check, Film, Play, RotateCcw, X } from 'lucide-react';
+import { AudioLines, Check, Film, Play, RotateCcw, X } from 'lucide-react';
 import {
   EpisodeItem,
   MediaItem,
+  STANDARD_STREAM_RESOLUTIONS,
   StreamSource,
   TorrentInfo,
 } from '../../utils/libraryEngine';
@@ -46,9 +47,11 @@ export function MediaDetailModal({
   onClose,
 }: MediaDetailModalProps) {
   const [showTrailer, setShowTrailer] = useState(false);
+  const [selectedResolution, setSelectedResolution] = useState<string>('Auto');
 
   useEffect(() => {
     setShowTrailer(false);
+    setSelectedResolution('Auto');
   }, [media.id]);
 
   useEffect(() => {
@@ -154,30 +157,61 @@ export function MediaDetailModal({
             <p className="text-sm text-[#B9B2CE] leading-relaxed">
               {media.synopsis}
             </p>
-            <p className="text-xs text-[#B9B2CE]/80">
-              Directed by {media.directorOrCreator} · {media.genres.join(' · ')} ·{' '}
-              {media.codec} · {media.audio}
+            <p className="text-xs text-[#B9B2CE]/80 inline-flex flex-wrap items-center gap-1.5">
+              <span>Directed by {media.directorOrCreator} · {media.genres.join(' · ')} · {media.codec}</span>
+              <span className="inline-flex items-center gap-1 text-[#FFD592]">
+                · <AudioLines className="w-3.5 h-3.5 text-[#FF9A5C]" /> Dolby Atmos
+              </span>
             </p>
+          </div>
+
+          {/* Stream Quality Picker (Auto / 4K / 1080p / 720p) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-[#B9B2CE]">
+              Stream quality:
+            </span>
+            {STANDARD_STREAM_RESOLUTIONS.map((resLabel) => {
+              const active = selectedResolution === resLabel;
+              const shortLabel =
+                resLabel === '2160p 4K' ? '4K (2160p)' : resLabel;
+              return (
+                <button
+                  key={resLabel}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSelectedResolution(resLabel)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#FFD592] text-[#0E0C16] border-[#FFD592]'
+                      : 'bg-white/5 text-[#B9B2CE] border-white/10 hover:text-white'
+                  }`}
+                >
+                  {shortLabel}
+                </button>
+              );
+            })}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={() => onPlay(media)}
+              onClick={() => onPlay(media, undefined, selectedResolution)}
               className="px-5 py-2.5 rounded-lg bg-[#F3EFF8] text-[#0E0C16] text-sm font-semibold flex items-center gap-2 hover:bg-white transition-colors"
             >
               <Play className="w-4 h-4 fill-current" />
-              {media.fileUrl || (media.streamSources?.length ?? 0) > 0
-                ? media.progressSeconds > 0 && pct < 98
-                  ? `Resume (${formatTimecode(media.progressSeconds)})`
-                  : 'Play film'
-                : 'Play trailer'}
+              {media.progressSeconds > 0 && pct < 98
+                ? `Resume (${formatTimecode(media.progressSeconds)})`
+                : `Play ${
+                    selectedResolution === 'Auto'
+                      ? 'film'
+                      : selectedResolution.split(' ')[0]
+                  }`}
             </button>
 
             {media.progressSeconds > 0 && pct < 98 && (
               <button
                 type="button"
-                onClick={() => onPlay(media, 0)}
+                onClick={() => onPlay(media, 0, selectedResolution)}
                 className="px-4 py-2.5 rounded-lg border border-white/15 bg-white/5 text-[#F3EFF8] text-sm font-medium flex items-center gap-2 hover:bg-white/10"
               >
                 <RotateCcw className="w-4 h-4" />

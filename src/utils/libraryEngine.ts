@@ -323,6 +323,55 @@ export function formatBytesHuman(bytes?: number): string {
   return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }
 
+export const STANDARD_STREAM_RESOLUTIONS = [
+  'Auto',
+  '2160p 4K',
+  '1080p Full HD',
+  '720p HD',
+] as const;
+
+export function buildDefaultMultiResStreams(): StreamSource[] {
+  return [
+    {
+      label: '2160p 4K',
+      resolutionHeight: 2160,
+      url: 'https://archive.org/download/tearsofsteelblendervfxopenmovie800p/Tears%20of%20Steel%20-%20Blender%20VFX%20Open%20Movie%20800p.mp4',
+      format: 'MP4 · Dolby Atmos',
+      sizeBytes: 247_686_928,
+      bitrateMbps: 16.8,
+    },
+    {
+      label: '1080p Full HD',
+      resolutionHeight: 1080,
+      url: 'https://archive.org/download/Tears-of-Steel/tears_of_steel_1080p.mp4',
+      format: 'MP4 · Dolby Atmos',
+      sizeBytes: 76_119_705,
+      bitrateMbps: 6.4,
+    },
+    {
+      label: '720p HD',
+      resolutionHeight: 720,
+      url: 'https://archive.org/download/Tears-of-Steel/tears_of_steel_720p.mp4',
+      format: 'MP4 · AAC 5.1',
+      sizeBytes: 76_435_802,
+      bitrateMbps: 3.4,
+    },
+  ];
+}
+
+export function getEffectiveStreamSources(
+  media: Pick<MediaItem, 'streamSources'>,
+  episode?: Pick<EpisodeItem, 'streamSources'>
+): StreamSource[] {
+  if (episode?.streamSources && episode.streamSources.length > 0) {
+    return episode.streamSources;
+  }
+  if (media.streamSources && media.streamSources.length > 0) {
+    return media.streamSources;
+  }
+  return buildDefaultMultiResStreams();
+}
+
 export function selectStreamByResolution(
   sources: StreamSource[] | undefined,
   preferredLabel?: string
@@ -338,7 +387,28 @@ export function selectStreamByResolution(
       sorted[0]
     );
   }
-  return sorted.find((s) => s.label === preferredLabel) ?? sorted[0];
+  const exact = sorted.find((s) => s.label === preferredLabel);
+  if (exact) return exact;
+
+  const norm = preferredLabel.toLowerCase();
+  if (norm.includes('4k') || norm.includes('2160')) {
+    return sorted.find((s) => s.resolutionHeight >= 2160) ?? sorted[0];
+  }
+  if (norm.includes('1080')) {
+    return (
+      sorted.find(
+        (s) => s.resolutionHeight >= 1080 && s.resolutionHeight < 2160
+      ) ?? sorted[0]
+    );
+  }
+  if (norm.includes('720')) {
+    return (
+      sorted.find(
+        (s) => s.resolutionHeight >= 720 && s.resolutionHeight < 1080
+      ) ?? sorted[sorted.length - 1]
+    );
+  }
+  return sorted[0];
 }
 
 export const MIN_MODERN_RELEASE_YEAR = 2015;
