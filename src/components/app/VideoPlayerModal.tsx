@@ -29,6 +29,7 @@ import {
 import {
   ChapterMark,
   EpisodeItem,
+  formatBytesHuman,
   getEffectiveStreamSources,
   MediaItem,
   selectStreamByResolution,
@@ -36,6 +37,11 @@ import {
 import { formatShortHash } from '../../utils/magnetEngine';
 import { formatTimecode } from '../../utils/scrollMath';
 import { findActiveCue, parseSubtitles, SubtitleCue } from '../../utils/subtitleParser';
+import {
+  startWebTorrentSession,
+  type WebTorrentSessionHandle,
+  type WebTorrentStreamStats,
+} from '../../utils/webtorrentClient';
 
 export interface ActivePlaybackTarget {
   media: MediaItem;
@@ -43,9 +49,11 @@ export interface ActivePlaybackTarget {
   startAtSeconds?: number;
   preferredResolution?: string;
   playbackMode?: 'stream' | 'trailer';
-  streamMode?: 'direct' | 'magnet';
+  streamMode?: 'direct' | 'magnet' | 'webtorrent';
   magnetInfoHash?: string;
   magnetUri?: string;
+  torrentFile?: File;
+  torrentUrl?: string;
   customStreamUrl?: string;
 }
 
@@ -88,13 +96,24 @@ export function VideoPlayerModal({
   const [selectedResolution, setSelectedResolution] = useState<string>(
     target.preferredResolution || 'Auto'
   );
+  const isWebTorrentTarget =
+    target.streamMode === 'webtorrent' &&
+    Boolean(target.magnetUri || target.torrentFile || target.torrentUrl);
+  const hasPlayableFile = Boolean(
+    localFileUrl ||
+      target.customStreamUrl ||
+      isWebTorrentTarget ||
+      streamSources.length > 0
+  );
   const [playbackMode, setPlaybackMode] = useState<'stream' | 'trailer'>(
-    target.playbackMode ?? 'stream'
+    target.playbackMode ?? (!hasPlayableFile && media.trailerKey ? 'trailer' : 'stream')
   );
   const [atmosMode, setAtmosMode] = useState<AtmosMode>('cinema');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [buffering, setBuffering] = useState(false);
+  const [wtStats, setWtStats] = useState<WebTorrentStreamStats | null>(null);
+  const wtHandleRef = useRef<WebTorrentSessionHandle | null>(null);
 
   const activeStream = useMemo(
     () => selectStreamByResolution(streamSources, selectedResolution),
@@ -104,8 +123,13 @@ export function VideoPlayerModal({
   const videoSrc = useMemo(() => {
     if (playbackMode === 'trailer' && media.trailerKey) return undefined;
     if (localFileUrl) return localFileUrl;
+    if (isWebTorrentTarget) {
+      if (wtStats?.streamUrl) return wtStats.streamUrl;
+      return undefined;
+    }
     if (target.customStreamUrl) {
-      return target.customStreamUrl.startsWith('/api/')
+      return target.customStreamUrl.startsWith('blob:') ||
+        target.customStreamUrl.startsWith('/api/')
         ? target.customStreamUrl
         : `/api/download/stream?url=${encodeURIComponent(target.customStreamUrl)}`;
     }
@@ -113,16 +137,27 @@ export function VideoPlayerModal({
       return `/api/download/stream?url=${encodeURIComponent(activeStream.url)}`;
     }
     return undefined;
-  }, [activeStream, localFileUrl, media.trailerKey, playbackMode, target.customStreamUrl]);
+  }, [
+    activeStream,
+    isWebTorrentTarget,
+    localFileUrl,
+    media.trailerKey,
+    playbackMode,
+    target.customStreamUrl,
+    wtStats?.streamUrl,
+  ]);
 
   const atmosProfile = getAtmosProfileConfig(atmosMode);
-  const shortMagnetHash = target.magnetInfoHash
-    ? formatShortHash(target.magnetInfoHash)
-    : '';
+  const shortMagnetHash =
+    wtStats?.infoHash || target.magnetInfoHash
+      ? formatShortHash(wtStats?.infoHash || target.magnetInfoHash || '')
+      : '';
 
   const qualityDisplay =
     playbackMode === 'trailer' && media.trailerKey
       ? 'TMDB Official Trailer · HD'
+      : isWebTorrentTarget
+      ? `WebTorrent P2P · ${selectedResolution}`
       : target.customStreamUrl
       ? `Custom Magnet Stream · ${selectedResolution}`
       : activeStream
@@ -194,10 +229,59 @@ export function VideoPlayerModal({
     setShowEndingOverlay(false);
     setStreamError(null);
     setSelectedResolution(target.preferredResolution || 'Auto');
-    setPlaybackMode(target.playbackMode ?? 'stream');
+    setPlaybackMode(
+      target.playbackMode ?? (!hasPlayableFile && media.trailerKey ? 'trailer' : 'stream')
+    );
     const id = window.setTimeout(() => setShowTitleCard(false), 1800);
     return () => window.clearTimeout(id);
-  }, [media.id, episode?.id, target.preferredResolution, target.playbackMode]);
+  }, [hasPlayableFile, media.id, media.trailerKey, episode?.id, target.preferredResolution, target.playbackMode]);
+
+  // Mount & clean up live browser WebTorrent P2P session when streamMode === 'webtorrent'
+  useEffect(() => {
+    if (!isWebTorrentTarget || playbackMode === 'trailer') {
+      wtHandleRef.current?.stop();
+      wtHandleRef.current = null;
+      setWtStats(null);
+      return;
+    }
+
+    const src = target.torrentFile ?? target.torrentUrl ?? target.magnetUri;
+    if (!src) return;
+
+    const handle = startWebTorrentSession({
+      source: src,
+      expectedTitle: media.title,
+      expectedYear: media.year,
+      episode: episode
+        ? { season: episode.season, episode: episode.episode }
+        : undefined,
+      preferredResolution: selectedResolution,
+      fallbackWebSeedUrl: target.customStreamUrl,
+      onUpdate: (stats) => {
+        setWtStats(stats);
+        if (stats.status === 'error') {
+          setStreamError(stats.error || 'WebTorrent playback unavailable.');
+        }
+      },
+    });
+    wtHandleRef.current = handle;
+
+    return () => {
+      handle.stop();
+      wtHandleRef.current = null;
+    };
+  }, [
+    episode,
+    isWebTorrentTarget,
+    media.title,
+    media.year,
+    playbackMode,
+    selectedResolution,
+    target.customStreamUrl,
+    target.magnetUri,
+    target.torrentFile,
+    target.torrentUrl,
+  ]);
 
   // Sync HTMLVideoElement play/pause/volume/speed & Dolby Atmos spatial DSP
   useEffect(() => {
@@ -526,10 +610,14 @@ export function VideoPlayerModal({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-[#FFD592] font-medium tabular-nums">
             <span className="truncate">{qualityDisplay}</span>
-            {target.streamMode === 'magnet' && !isPlayingTrailer && (
+            {(target.streamMode === 'magnet' || isWebTorrentTarget) && !isPlayingTrailer && (
               <span className="inline-flex items-center gap-1 rounded bg-[#FF9A5C]/20 border border-[#FF9A5C]/40 px-1.5 py-0.5 text-[10px] font-semibold text-[#FFD592]">
                 <Magnet className="w-3 h-3 text-[#FF9A5C]" />
-                Magnet WebSeed{shortMagnetHash ? ` · ${shortMagnetHash}` : ''}
+                {isWebTorrentTarget
+                  ? `WebTorrent P2P · ${wtStats?.numPeers ?? 0} peers · ${formatBytesHuman(
+                      wtStats?.downloadSpeedBps ?? 0
+                    )}/s · ${Math.round((wtStats?.progress ?? 0) * 100)}%`
+                  : `Magnet WebSeed${shortMagnetHash ? ` · ${shortMagnetHash}` : ''}`}
               </span>
             )}
             <span className="inline-flex items-center gap-1 text-[#F3EFF8]/90">
@@ -567,7 +655,7 @@ export function VideoPlayerModal({
             </select>
           </div>
 
-          {media.trailerKey && (
+          {media.trailerKey && hasPlayableFile && (
             <button
               type="button"
               onClick={() => {
@@ -693,6 +781,51 @@ export function VideoPlayerModal({
               allowFullScreen
               className="w-full h-full border-0 bg-black"
             />
+          ) : isWebTorrentTarget && !streamError && !wtStats?.streamUrl ? (
+            <div
+              className="w-full h-full flex flex-col items-center justify-center bg-[#0E0C16] px-6 text-center gap-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Magnet className="w-9 h-9 text-[#FF9A5C] animate-pulse" />
+              <div className="space-y-1 max-w-md">
+                <p className="text-sm sm:text-base font-semibold text-[#F3EFF8]">
+                  {wtStats?.fileName
+                    ? `WebTorrent P2P Buffering: ${wtStats.fileName}`
+                    : `Connecting WebTorrent Swarm · ${media.title}`}
+                </p>
+                <p className="text-xs text-[#B9B2CE]">
+                  {wtStats?.message ||
+                    'Connecting to WebRTC trackers and locating peers...'}
+                </p>
+              </div>
+              <div className="w-full max-w-sm space-y-1.5">
+                <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full transition-all"
+                    style={{
+                      width: `${Math.min(100, Math.round((wtStats?.progress ?? 0) * 100))}%`,
+                      background: 'var(--iris)',
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-[#FFD592] tabular-nums">
+                  <span>{wtStats?.numPeers ?? 0} WebRTC peers</span>
+                  <span>
+                    {Math.round((wtStats?.progress ?? 0) * 100)}% ·{' '}
+                    {formatBytesHuman(wtStats?.downloadSpeedBps ?? 0)}/s
+                  </span>
+                </div>
+              </div>
+              {media.trailerKey && (
+                <button
+                  type="button"
+                  onClick={() => setPlaybackMode('trailer')}
+                  className="mt-1 px-3.5 py-2 rounded-lg border border-white/15 bg-white/5 text-xs font-medium text-[#F3EFF8] hover:bg-white/10"
+                >
+                  Watch Official Trailer while peers connect
+                </button>
+              )}
+            </div>
           ) : (
             <canvas
               ref={canvasRef}
@@ -901,6 +1034,37 @@ export function VideoPlayerModal({
               })}
             </div>
           </div>
+
+          {isWebTorrentTarget &&
+            wtStats &&
+            wtStats.files.filter((f) => f.isVideo).length > 1 && (
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-medium text-[#B9B2CE]">
+                  Torrent Video Files ({wtStats.files.filter((f) => f.isVideo).length})
+                </span>
+                <div className="space-y-1 max-h-28 overflow-y-auto">
+                  {wtStats.files
+                    .filter((f) => f.isVideo)
+                    .map((f) => {
+                      const active = wtStats.selectedFileIndex === f.index;
+                      return (
+                        <button
+                          key={f.index}
+                          type="button"
+                          onClick={() => wtHandleRef.current?.selectFile(f.index)}
+                          className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] text-left truncate border transition-colors ${
+                            active
+                              ? 'bg-[#FF9A5C]/20 text-[#FFD592] border-[#FF9A5C]/50'
+                              : 'bg-white/5 text-[#B9B2CE] border-white/10 hover:text-white'
+                          }`}
+                        >
+                          {f.name} ({formatBytesHuman(f.length)})
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
 
           {/* Dolby Atmos Mode Picker */}
           <div className="space-y-1.5">

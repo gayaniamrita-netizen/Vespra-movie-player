@@ -58,40 +58,40 @@ export function TorrentAndDownloadSection({
     setSearchingTorrent(true);
     setSearchMessage(null);
     try {
-      const res = await fetch(
-        `/api/discover/search?q=${encodeURIComponent(media.title)}&kind=${media.kind}`
-      );
+      const sp = new URLSearchParams({
+        title: media.title,
+        kind: media.kind,
+        year: String(media.year),
+      });
+      const res = await fetch(`/api/torrents/exact-match?${sp.toString()}`);
       if (!res.ok) throw new Error('Lookup failed');
       const data = (await res.json()) as {
-        results?: Array<{
-          identifier: string;
-          posterUrl?: string;
-          streamSources?: StreamSource[];
-          torrentInfo?: TorrentInfo;
-        }>;
+        exactMatchFound: boolean;
+        matchedTitle?: string;
+        archiveIdentifier?: string;
+        streamSources?: StreamSource[];
+        torrentInfo?: TorrentInfo;
+        sourceNote?: string;
       };
-      const first = data.results?.[0];
-      if (!first) {
+      if (!data.exactMatchFound || !data.streamSources?.length) {
         setSearchMessage(
-          'No open-access archive torrent matched this title. Use Generate WebSeed .torrent below.'
+          data.sourceNote ||
+            `No open-access stream found automatically for "${media.title}". Paste a magnet link or load a .torrent file in WebTorrent.`
         );
       } else {
         onAttachMetadata?.(media.id, {
-          posterUrl: first.posterUrl || media.posterUrl,
-          streamSources: first.streamSources?.length
-            ? first.streamSources
-            : media.streamSources,
-          torrentInfo: first.torrentInfo ?? media.torrentInfo,
-          archiveIdentifier: first.identifier,
+          streamSources: data.streamSources,
+          torrentInfo: data.torrentInfo ?? media.torrentInfo,
+          archiveIdentifier: data.archiveIdentifier,
         });
         setSearchMessage(
-          `Attached ${first.streamSources?.length ?? 0} resolution stream(s) and ${
-            first.torrentInfo ? 'archive .torrent' : 'metadata'
-          }.`
+          `Found "${data.matchedTitle || media.title}": ${
+            data.streamSources.length
+          } stream resolution(s) ready.`
         );
       }
     } catch {
-      setSearchMessage('Could not reach online torrent index right now.');
+      setSearchMessage('Could not reach open-access torrent index right now.');
     } finally {
       setSearchingTorrent(false);
     }

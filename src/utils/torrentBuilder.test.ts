@@ -4,6 +4,7 @@ import { bencode, buildWebSeedTorrent } from './torrentBuilder';
 import {
   extractArchiveTorrent,
   isAllowedRemoteMediaUrl,
+  isExactTitleMatch,
   normalizeArchiveFilesToStreams,
   pickBestItunesMovie,
   pickBestTvmazeShow,
@@ -193,5 +194,40 @@ test('unwrapStreamTargetUrl, formatShortHash, and buildReleaseTorrentFilename be
       episode: 2,
     }),
     'Dexter.Resurrection.S01E02.2160p.4K.Dolby.Atmos.mp4'
+  );
+});
+
+test('isExactTitleMatch matches exact titles and episodes while rejecting wrong films', () => {
+  assert.equal(
+    isExactTitleMatch('Dune.Part.Two.2024.2160p.Dolby.Atmos.mp4', 'Dune: Part Two', 2024, 2024),
+    true
+  );
+  assert.equal(
+    isExactTitleMatch('Tears.of.Steel.2012.1080p.mp4', 'Avengers: Doomsday', 2012, 2026),
+    false
+  );
+  assert.equal(
+    isExactTitleMatch('Dune.2021.1080p.mp4', 'Dune: Part Two', 2021, 2024),
+    false
+  );
+  assert.equal(
+    isExactTitleMatch(
+      'Dexter.Resurrection.S01E02.1080p.mkv',
+      'Dexter: Resurrection',
+      2025,
+      2025,
+      { season: 1, episode: 2 }
+    ),
+    true
+  );
+  assert.equal(
+    isExactTitleMatch(
+      'Dexter.Resurrection.S01E03.1080p.mkv',
+      'Dexter: Resurrection',
+      2025,
+      2025,
+      { season: 1, episode: 2 }
+    ),
+    false
   );
 });

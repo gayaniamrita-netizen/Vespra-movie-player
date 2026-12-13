@@ -97,7 +97,7 @@ export interface ResolvedGeneratedMagnet {
   magnetUri: string;
   filename: string;
   downloadUrl: string;
-  streamUrl: string;
+  streamUrl?: string;
   resolutionLabel: string;
   lengthBytes: number;
 }
@@ -105,16 +105,24 @@ export interface ResolvedGeneratedMagnet {
 export async function generateMagnetForStream(options: {
   media: Pick<MediaItem, 'title' | 'year'>;
   episode?: Pick<EpisodeItem, 'season' | 'episode'>;
-  stream: StreamSource;
+  stream?: StreamSource;
+  resolutionLabel?: string;
 }): Promise<ResolvedGeneratedMagnet> {
-  const { media, episode, stream } = options;
+  const { media, episode, stream, resolutionLabel } = options;
+  const resolvedResLabel = stream?.label || resolutionLabel || '1080p Full HD';
   const targetName = buildReleaseTorrentFilename(
     media.title,
     media.year,
-    stream.label,
+    resolvedResLabel,
     episode
   );
-  const lengthBytes = stream.sizeBytes ?? 157_286_400;
+  const lengthBytes =
+    stream?.sizeBytes ??
+    (resolvedResLabel.includes('2160')
+      ? 2_147_483_648
+      : resolvedResLabel.includes('720')
+      ? 734_003_200
+      : 1_288_490_188);
 
   const res = await fetch('/api/torrents/generate', {
     method: 'POST',
@@ -122,7 +130,7 @@ export async function generateMagnetForStream(options: {
     body: JSON.stringify({
       name: targetName,
       lengthBytes,
-      streamUrl: stream.url,
+      streamUrl: stream?.url,
       format: 'json',
     }),
   });
@@ -143,8 +151,8 @@ export async function generateMagnetForStream(options: {
     magnetUri: data.magnetUri,
     filename: data.filename,
     downloadUrl: data.downloadUrl,
-    streamUrl: stream.url,
-    resolutionLabel: stream.label,
+    streamUrl: stream?.url,
+    resolutionLabel: resolvedResLabel,
     lengthBytes,
   };
 }
@@ -161,16 +169,70 @@ export interface CustomMagnetResolutionResult {
 }
 
 export async function resolveCustomMagnetUri(
-  magnetUri: string
+  magnetUri: string,
+  expected?: {
+    title: string;
+    year?: number;
+    episode?: Pick<EpisodeItem, 'season' | 'episode'>;
+  }
 ): Promise<CustomMagnetResolutionResult> {
   const res = await fetch('/api/torrents/magnet-resolve', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ magnetUri }),
+    body: JSON.stringify({
+      magnetUri,
+      expectedTitle: expected?.title,
+      expectedYear: expected?.year,
+      season: expected?.episode?.season,
+      episode: expected?.episode?.episode,
+    }),
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error || 'Invalid magnet URI');
   }
   return (await res.json()) as CustomMagnetResolutionResult;
+}
+
+export interface ExactTitleMatchResponse {
+  exactMatchFound: boolean;
+  matchedTitle?: string;
+  archiveIdentifier?: string;
+  streamSources: StreamSource[];
+  torrentInfo?: {
+    torrentUrl?: string;
+    filename: string;
+    sizeBytes?: number;
+    sourceName: string;
+  };
+  trailerKey?: string;
+  sourceNote: string;
+}
+
+export async function checkExactTitleMatchStream(params: {
+  title: string;
+  kind: 'movie' | 'series';
+  year?: number;
+  isUpcoming?: boolean;
+  episode?: Pick<EpisodeItem, 'season' | 'episode'>;
+}): Promise<ExactTitleMatchResponse> {
+  const sp = new URLSearchParams({
+    title: params.title,
+    kind: params.kind,
+  });
+  if (params.year) sp.set('year', String(params.year));
+  if (params.isUpcoming) sp.set('isUpcoming', '1');
+  if (params.episode) {
+    sp.set('season', String(params.episode.season));
+    sp.set('episode', String(params.episode.episode));
+  }
+  const res = await fetch(`/api/torrents/exact-match?${sp.toString()}`);
+  if (!res.ok) {
+    return {
+      exactMatchFound: false,
+      streamSources: [],
+      sourceNote: 'Exact stream lookup unavailable.',
+    };
+  }
+  return (await res.json()) as ExactTitleMatchResponse;
 }

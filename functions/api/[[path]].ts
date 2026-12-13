@@ -1,10 +1,13 @@
 import {
   extractArchiveTorrent,
   isAllowedRemoteMediaUrl,
+  isExactTitleMatch,
   normalizeArchiveFilesToStreams,
+  normalizeReleaseTitle,
   pickBestItunesMovie,
   pickBestTvmazeShow,
   pickBestWikipediaPoster,
+  titlesMatchClosely,
   type ArchiveFileEntry,
   type ItunesMovieDoc,
   type TvMazeShowEntry,
@@ -212,6 +215,7 @@ async function handleDiscoverSearch(url: URL, tmdbApiKey = ''): Promise<Response
       const title = String(doc.title || doc.identifier).trim();
       const year = Number(doc.year) || 0;
       if (year < 2015) return null;
+      if (safeQ && !titlesMatchClosely(title, safeQ)) return null;
 
       const posterMeta = tmdbApiKey
         ? await resolvePosterViaTmdb(
@@ -386,14 +390,96 @@ async function handleTorrentGenerate(request: Request, url: URL): Promise<Respon
   });
 }
 
+async function handleExactMatch(url: URL, tmdbApiKey = ''): Promise<Response> {
+  const title = (url.searchParams.get('title') ?? '').trim();
+  const kind = url.searchParams.get('kind') === 'series' ? 'series' : 'movie';
+  const yearNum = Number(url.searchParams.get('year')) || undefined;
+  const isUpcoming = url.searchParams.get('isUpcoming') === '1';
+  const seasonNum = Number(url.searchParams.get('season')) || undefined;
+  const episodeNum = Number(url.searchParams.get('episode')) || undefined;
+
+  if (!title) return errorResponse('Missing title parameter', 400);
+
+  const epObj =
+    seasonNum && episodeNum
+      ? { season: seasonNum, episode: episodeNum }
+      : undefined;
+  const epTag = epObj
+    ? ` S${String(epObj.season).padStart(2, '0')}E${String(epObj.episode).padStart(2, '0')}`
+    : '';
+  const safeTitle = normalizeReleaseTitle(title).replace(/"/g, '').trim();
+
+  if (safeTitle) {
+    const archiveSearch = await fetchJsonWithTimeout<{
+      response?: {
+        docs?: Array<{ identifier: string; title?: string; year?: number | string }>;
+      };
+    }>(
+      `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
+        `mediatype:movies AND format:MPEG4 AND title:("${safeTitle}${epTag ? ` ${epTag.trim()}` : ''}")`
+      )}&fl[]=identifier,title,year&sort[]=downloads+desc&rows=5&output=json`,
+      6000
+    );
+
+    for (const doc of archiveSearch?.response?.docs ?? []) {
+      const docTitle = String(doc.title || doc.identifier);
+      if (!titlesMatchClosely(docTitle, title)) {
+        continue;
+      }
+      const meta = await fetchJsonWithTimeout<{ files?: ArchiveFileEntry[] }>(
+        `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`,
+        6000
+      );
+      const streams = normalizeArchiveFilesToStreams(meta?.files ?? [], doc.identifier);
+      const torrent = extractArchiveTorrent(meta?.files ?? [], doc.identifier);
+      if (streams.length > 0 || torrent) {
+        return json({
+          exactMatchFound: true,
+          matchedTitle: docTitle,
+          archiveIdentifier: doc.identifier,
+          streamSources: streams,
+          torrentInfo: torrent
+            ? {
+                torrentUrl: torrent.torrentUrl,
+                filename: torrent.filename,
+                sizeBytes: torrent.sizeBytes,
+                sourceName: 'Internet Archive BitTorrent',
+              }
+            : undefined,
+          sourceNote: `WebTorrent open-access source found for "${docTitle}".`,
+        });
+      }
+    }
+  }
+
+  const tmdbInfo = tmdbApiKey
+    ? await resolvePosterViaTmdb(title, kind, yearNum, tmdbApiKey)
+    : null;
+
+  return json({
+    exactMatchFound: false,
+    streamSources: [],
+    trailerKey: tmdbInfo?.trailerKey,
+    sourceNote: `No public open-access .torrent indexed for "${title}${epTag}". Paste a magnet:? link or attach a .torrent file to stream and download via WebTorrent.`,
+  });
+}
+
 async function handleMagnetResolve(request: Request): Promise<Response> {
-  let body: { magnetUri?: string };
+  let body: {
+    magnetUri?: string;
+    expectedTitle?: string;
+    expectedYear?: number;
+    season?: number;
+    episode?: number;
+  };
   try {
-    body = (await request.json()) as { magnetUri?: string };
+    body = (await request.json()) as typeof body;
   } catch {
     return errorResponse('Invalid JSON body', 400);
   }
   const magnetUri = String(body?.magnetUri ?? '').trim();
+  const expectedTitle = String(body?.expectedTitle ?? '').trim();
+
   const parsed = parseMagnetUri(magnetUri);
   if (!parsed) {
     return errorResponse('Invalid magnet:?xt=urn:btih:... URI', 400);
@@ -413,28 +499,28 @@ async function handleMagnetResolve(request: Request): Promise<Response> {
     }
   }
 
-  const cleanName = parsed.displayName
-    .replace(/\.(mp4|mkv|avi|webm)$/i, '')
-    .replace(/[._-]+/g, ' ')
-    .replace(/\b(2160p|1080p|720p|4k|dolby|atmos|x265|x264|hevc)\b/gi, '')
-    .trim();
-
-  if (cleanName) {
+  const targetTitle = normalizeReleaseTitle(parsed.displayName) || expectedTitle;
+  if (targetTitle) {
     const archiveSearch = await fetchJsonWithTimeout<{
-      response?: { docs?: Array<{ identifier: string }> };
+      response?: {
+        docs?: Array<{ identifier: string; title?: string; year?: number | string }>;
+      };
     }>(
       `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
-        `mediatype:movies AND format:MPEG4 AND title:("${cleanName.replace(/"/g, '')}")`
-      )}&fl[]=identifier&sort[]=downloads+desc&rows=2&output=json`,
+        `mediatype:movies AND format:MPEG4 AND title:("${targetTitle.replace(/"/g, '')}")`
+      )}&fl[]=identifier,title,year&sort[]=downloads+desc&rows=5&output=json`,
       6000
     );
-    const firstId = archiveSearch?.response?.docs?.[0]?.identifier;
-    if (firstId) {
+    for (const doc of archiveSearch?.response?.docs ?? []) {
+      const docTitle = String(doc.title || doc.identifier);
+      if (!titlesMatchClosely(docTitle, targetTitle)) {
+        continue;
+      }
       const meta = await fetchJsonWithTimeout<{ files?: ArchiveFileEntry[] }>(
-        `https://archive.org/metadata/${encodeURIComponent(firstId)}`,
+        `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`,
         6000
       );
-      const streams = normalizeArchiveFilesToStreams(meta?.files ?? [], firstId);
+      const streams = normalizeArchiveFilesToStreams(meta?.files ?? [], doc.identifier);
       if (streams.length > 0) {
         return json({
           valid: true,
@@ -456,7 +542,7 @@ async function handleMagnetResolve(request: Request): Promise<Response> {
     displayName: parsed.displayName,
     trackers: parsed.trackers,
     message:
-      'This magnet uses peer-to-peer trackers without an HTTP WebSeed. Click "Open in Torrent Client" or stream an indexed resolution above.',
+      'Ready for live browser P2P streaming & download via WebTorrent.',
   });
 }
 
@@ -606,6 +692,9 @@ export async function onRequest({ request, env, next }: PagesContext): Promise<R
     (request.method === 'GET' || request.method === 'POST')
   ) {
     return handleTorrentGenerate(request, url);
+  }
+  if (url.pathname === '/api/torrents/exact-match' && request.method === 'GET') {
+    return handleExactMatch(url, tmdbApiKey);
   }
   if (url.pathname === '/api/torrents/magnet-resolve' && request.method === 'POST') {
     return handleMagnetResolve(request);

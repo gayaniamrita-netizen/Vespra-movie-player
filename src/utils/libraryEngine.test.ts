@@ -165,8 +165,14 @@ test('computeWatchStats aggregates today, week, month, and 30-day series', () =>
   assert.equal(formatMinutesHuman(124), '2h 4m');
 });
 
-test('getEffectiveStreamSources and selectStreamByResolution resolve 4K, 1080p, 720p, and Auto', () => {
-  const streams = getEffectiveStreamSources({ streamSources: undefined });
+test('getEffectiveStreamSources and selectStreamByResolution resolve only attached streams without wrong-film fallback', () => {
+  assert.deepEqual(getEffectiveStreamSources({ streamSources: undefined }), []);
+  const attached = [
+    { label: '2160p 4K', resolutionHeight: 2160, url: 'https://a/4k.mp4', format: 'MP4' },
+    { label: '1080p Full HD', resolutionHeight: 1080, url: 'https://a/1080.mp4', format: 'MP4' },
+    { label: '720p HD', resolutionHeight: 720, url: 'https://a/720.mp4', format: 'MP4' },
+  ];
+  const streams = getEffectiveStreamSources({ streamSources: attached });
   assert.equal(streams.length, 3);
   assert.equal(selectStreamByResolution(streams, 'Auto')?.resolutionHeight, 1080);
   assert.equal(selectStreamByResolution(streams, '2160p 4K')?.resolutionHeight, 2160);

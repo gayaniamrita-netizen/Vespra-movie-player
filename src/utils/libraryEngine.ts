@@ -330,35 +330,6 @@ export const STANDARD_STREAM_RESOLUTIONS = [
   '720p HD',
 ] as const;
 
-export function buildDefaultMultiResStreams(): StreamSource[] {
-  return [
-    {
-      label: '2160p 4K',
-      resolutionHeight: 2160,
-      url: 'https://archive.org/download/tearsofsteelblendervfxopenmovie800p/Tears%20of%20Steel%20-%20Blender%20VFX%20Open%20Movie%20800p.mp4',
-      format: 'MP4 · Dolby Atmos',
-      sizeBytes: 247_686_928,
-      bitrateMbps: 16.8,
-    },
-    {
-      label: '1080p Full HD',
-      resolutionHeight: 1080,
-      url: 'https://archive.org/download/Tears-of-Steel/tears_of_steel_1080p.mp4',
-      format: 'MP4 · Dolby Atmos',
-      sizeBytes: 76_119_705,
-      bitrateMbps: 6.4,
-    },
-    {
-      label: '720p HD',
-      resolutionHeight: 720,
-      url: 'https://archive.org/download/Tears-of-Steel/tears_of_steel_720p.mp4',
-      format: 'MP4 · AAC 5.1',
-      sizeBytes: 76_435_802,
-      bitrateMbps: 3.4,
-    },
-  ];
-}
-
 export function getEffectiveStreamSources(
   media: Pick<MediaItem, 'streamSources'>,
   episode?: Pick<EpisodeItem, 'streamSources'>
@@ -369,7 +340,7 @@ export function getEffectiveStreamSources(
   if (media.streamSources && media.streamSources.length > 0) {
     return media.streamSources;
   }
-  return buildDefaultMultiResStreams();
+  return [];
 }
 
 export function selectStreamByResolution(

@@ -270,6 +270,61 @@ export interface WikipediaQueryPage {
   extract?: string;
 }
 
+export function normalizeReleaseTitle(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\.(mp4|mkv|avi|mov|webm|m4v|torrent)$/i, '')
+    .replace(/\b(2160p|1080p|720p|480p|4k|uhd|hdr10\+?|hdr|dv|dolby|vision|atmos|dts|aac|web-dl|webrip|bluray|bdrip|hdrip|remux|x265|x264|h265|h264|hevc|av1|yify|yts|eztv)\b/gi, ' ')
+    .replace(/\bs\d{1,2}e\d{1,2}\b/gi, ' ')
+    .replace(/\b(19|20)\d{2}\b/g, ' ')
+    .replace(/[^\w\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isExactTitleMatch(
+  candidateTitle: string,
+  targetTitle: string,
+  candidateYear?: number,
+  targetYear?: number,
+  episode?: { season: number; episode: number },
+  requireYearMatch = false
+): boolean {
+  const normCandidate = normalizeReleaseTitle(candidateTitle);
+  const normTarget = normalizeReleaseTitle(targetTitle);
+  if (!normCandidate || !normTarget) return false;
+  if (normCandidate !== normTarget) return false;
+
+  if (requireYearMatch && targetYear && (!candidateYear || !Number.isFinite(candidateYear))) {
+    return false;
+  }
+
+  if (
+    candidateYear &&
+    targetYear &&
+    Number.isFinite(candidateYear) &&
+    Number.isFinite(targetYear) &&
+    Math.abs(candidateYear - targetYear) > 1
+  ) {
+    return false;
+  }
+
+  if (episode) {
+    const epTag = new RegExp(
+      `\\bs0?${episode.season}[\\s._-]*e0?${episode.episode}\\b`,
+      'i'
+    );
+    const hasAnyEpTag = /\bs\d{1,2}[\s._-]*e\d{1,2}\b/i.test(candidateTitle);
+    if (hasAnyEpTag && !epTag.test(candidateTitle)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export function titlesMatchClosely(candidateTitle: string, queryTitle: string): boolean {
   const clean = (s: string) =>
     s
